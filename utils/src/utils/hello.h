@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include "home/utnso/so-commons-library"
 
 /**
 * @brief Imprime un saludo por consola

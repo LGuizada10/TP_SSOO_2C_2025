@@ -1,0 +1,1 @@
+t_log* log_qc;
