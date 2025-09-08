@@ -1,4 +1,4 @@
-#include "main.h"
+#include "./master.h"
 
 int main(int argc, char* argv[]) {
     inicializar_master(argv[1]);
@@ -22,11 +22,9 @@ void iniciar_config_master(char* ruta_config){
 		exit(EXIT_FAILURE);
 	}
     PUERTO_ESCUCHA = config_get_string_value(config_master,"PUERTO_ESCUCHA");
-	FRESH_START = config_get_string_value(config_master, "FRESH_START");
-	PUNTO_MONTAJE = config_get_string_value(config_master, "PUNTO_MONTAJE");
-    RETARDO_OPERACION = config_get_int_value(config_master, "RETARDO_OPERACION");
-    RETARDO_ACCESO_BLOQUE = config_get_int_value(config_master, "RETARDO_ACCESO_BLOQUE");
-    LOG_LEVEL = config_get_string_value(config_master, "LOG_LEVEL");
+	ALGORITMO_PLANIFICACION = config_get_string_value(config_master, "ALGORITMO_PLANIFICACION");
+    TIEMPO_AGING = config_get_int_value(config_master, "TIEMPO_AGING");
+    // LOG_LEVEL = config_get_string_value(config_master, "LOG_LEVEL");
 
 }
 
@@ -47,42 +45,76 @@ void manejar_conexiones_entrantes() {
         log_info(log_master, "Conexión establecida. Socket: %d", *socket_cliente);
         
         // Realizar handshake para identificar el cliente
-        op_modulo op_modulo = recibir_operacion(*socket_cliente);
-        log_info(log_master, "Operacion modulo recibido : %d", op_modulo);
-        switch (op_modulo) {
-            case HANDSHAKE_KERNEL_QUERY_CONTROL:
+        op_code cod_operacion = recibir_operacion(*socket_cliente);
+        log_info(log_master, "Operacion modulo recibido : %d", cod_operacion); 
+
+        switch (cod_operacion) {
+            case HANDSHAKE_MASTER_QUERY_CONTROL: // 1
                 log_info(log_master, "Handshake de QUERY_CONTROL recibido.");
                 // MENSAJE RECIBIDO
-                buffer_t* buffer_mensaje_inicial_qc = recibir_buffer(*socket_cliente);
-                char* mensaje_inicial_qc_recibido = extraer_string_del_buffer(buffer_mensaje_inicial_qc);
-                log_info(log_master, "Mensaje recibido de WORKER: %s", mensaje_inicial_qc_recibido);
+                t_buffer* buffer_mensaje_inicial_qc = recibir_buffer(*socket_cliente);
+                char* mensaje_inicial_qc_recibido = extraer_string_buffer(buffer_mensaje_inicial_qc);
+                log_info(log_master, "Mensaje recibido de QUERY: %s", mensaje_inicial_qc_recibido);
+                char* path_query = extraer_string_buffer(buffer_mensaje_inicial_qc);
+                int prioridad = extraer_int_buffer(buffer_mensaje_inicial_qc);
                 free(buffer_mensaje_inicial_qc); // Ver si tira error.
-                free(mensaje_inicial_qc_recibido);
+                //free(mensaje_inicial_qc_recibido);
                 // MENSAJE DE RESPUESTA
-                cargar_mensaje_inicial_qc = crear_buffer();
-                mensaje_inicial_qc_recibido = "Hola Worker, soy el Master.";
-                cargar_string_al_buffer(buffer_mensaje_inicial_w,mensaje_inicial_qc_recibido);
-                free(buffer_mensaje_inicial_qc); // Ver si tira error.
-                free(mensaje_inicial_qc_recibido);
+                const char* prefijo = "Hola soy el servidor Master, te acepte el mensaje de ";
+                size_t len = strlen(prefijo) + strlen(mensaje_inicial_qc_recibido) + (path_query) + strlen(string_itoa(prioridad)) + 1; // +1 para '\0'
+                char* mensaje_a_enviar = malloc(len);
+                if (mensaje_a_enviar == NULL) {
+                    perror("malloc");
+                    exit(EXIT_FAILURE);
+                }
+                mensaje_a_enviar[0] = '\0'; // inicializa como cadena vacía
+                strcat(mensaje_a_enviar, prefijo);
+                strcat(mensaje_a_enviar, mensaje_inicial_qc_recibido);
+                strcat(mensaje_a_enviar,path_query);
+                strcat(mensaje_a_enviar, string_itoa(prioridad));
+                // ENVIAR RESPUESTA AL QUERY_CONTROL
+                buffer_mensaje_inicial_qc = crear_buffer();
+                cargar_string_al_buff(buffer_mensaje_inicial_qc,mensaje_a_enviar);
+                // free(buffer_mensaje_inicial_qc); // Ver si tira error.
+                t_paquete* paquete_para_enviar_al_qc = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL,buffer_mensaje_inicial_qc);
+                log_info(log_master, "Se envia mensaje al query %d", *socket_cliente);
+                enviar_paquete(paquete_para_enviar_al_qc, *socket_cliente);
+                eliminar_paquete(paquete_para_enviar_al_qc);
+                // free(mensaje_inicial_qc_recibido);
                 // CREO HILO DE COMUNICACIÓN
                 pthread_t hilo_query_control;
                 pthread_create(&hilo_query_control, NULL, (void*)comunicacion_con_query_control, socket_cliente);
                 pthread_detach(hilo_query_control);
                 break;
-            case HANDSHAKE_KERNEL_WORKER:
+            case HANDSHAKE_MASTER_WORKER: // 2
                 log_info(log_master, "Handshake de WORKER recibido.");
                 // MENSAJE RECIBIDO
-                buffer_t* buffer_mensaje_inicial_w = recibir_buffer(*socket_cliente);
-                char* mensaje_inicial_w_recibido = extraer_string_del_buffer(buffer_mensaje_inicial_w);
-                log_info(log_master, "Mensaje recibido de WORKER: %s", mensaje_inicial_w_recibido);
+                t_buffer* buffer_mensaje_inicial_w = recibir_buffer(*socket_cliente);
+                int id_recibido = extraer_int_buffer(buffer_mensaje_inicial_w);
+                log_info(log_master, "Mensaje recibido de WORKER: %d", id_recibido);
                 free(buffer_mensaje_inicial_w); // Ver si tira error.
-                free(mensaje_inicial_w_recibido);
+                // free(mensaje_inicial_w_recibido);
                 // MENSAJE DE RESPUESTA
-                cargar_mensaje_inicial_w = crear_buffer();
-                mensaje_inicial_w_recibido = "Hola Worker, soy el Master.";
-                cargar_string_al_buffer(buffer_mensaje_inicial_w,mensaje_inicial_w_recibido);
-                free(buffer_mensaje_inicial_w); // Ver si tira error.
-                free(mensaje_inicial_w_recibido);
+                buffer_mensaje_inicial_w = crear_buffer();
+                const char* prefijo_w = "Hola soy el servidor Master, te acepte el mensaje de ";
+                size_t len_w = strlen(prefijo_w) + strlen(string_itoa(id_recibido)) + 1; // +1 para '\0'
+                char* mensaje_enviado = malloc(len_w);
+                if (mensaje_enviado == NULL) {
+                    perror("malloc");
+                    exit(EXIT_FAILURE);
+                }
+                mensaje_enviado[0] = '\0'; // inicializa como cadena vacía
+                strcat(mensaje_enviado, prefijo_w);
+                strcat(mensaje_enviado, string_itoa(id_recibido));
+                // ENVIAR RESPUESTA AL WORKER
+                buffer_mensaje_inicial_w = crear_buffer();
+                cargar_string_al_buff(buffer_mensaje_inicial_w,mensaje_enviado);
+                // free(buffer_mensaje_inicial_w); // Ver si tira error.
+                t_paquete* paquete_para_enviar_al_worker = crear_super_paquete(HANDSHAKE_MASTER_WORKER, buffer_mensaje_inicial_w);
+                log_info(log_master, "Se envia mensaje al worker %d", *socket_cliente);
+                enviar_paquete(paquete_para_enviar_al_worker, *socket_cliente);
+                eliminar_paquete(paquete_para_enviar_al_worker);
+                // free(mensaje_inicial_a_w);
                 // CREO HILO DE COMUNICACIÓN
                 pthread_t hilo_worker;
                 pthread_create(&hilo_worker, NULL, (void*)comunicacion_con_worker, socket_cliente);
@@ -116,7 +148,7 @@ void comunicacion_con_worker(int* socket_w){
     int socket_worker = *(int*)socket_w;
     while (key) {
         op_code cod_op_w = recibir_operacion(socket_worker);
-        log_info(log_master, "Codigo de operacion QUERY_CONTROL: %d",cod_op_w);
+        log_info(log_master, "Codigo de operacion WORKER: %d",cod_op_w);
         switch (cod_op_w) {
         default:
             log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_w);
