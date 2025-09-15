@@ -75,6 +75,81 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
     free(socket_del_worker); // Liberar el socket
 }
 
+/*
+
+LA FUNCION DE  void inicializar_el_fs hará desde [ hasta ]   lo marco con corchetes
+
+Al iniciar leerá su archivo de configuración, "[" de ser necesario se crearán los archivos y estructuras necesarias para inicializar el FS, 
+de lo contrario leerá los archivos ya existentes para poder atender las peticiones de los Workers "]"  . Creará un servidor multihilo y 
+quedará a la espera de las conexiones de los Workers.
+
+*/
+void crear_directorio_si_no_existe( char* path) {
+    if (access(path, F_OK) != 0) {  // Verificá si PUNTO_MONTAJE existe (archivo o directorio).
+        if (mkdir(path, 0777) == -1) { 
+            perror("Error creando directorio"); // si entro acá es porque no se pudo crear con los permisos para el directorio
+            exit(EXIT_FAILURE);
+        }
+        log_info(log_storage, "Directorio %s creado.", path); // la funcion mkdir no devolvio un -1 y se creo el directorio
+    } else {
+        log_info(log_storage, "Directorio %s ya existe.", path);
+    }
+}
+void crear_archivo_si_no_existe(char* path, char* nombre) {
+    FILE * arch = fopen(path, "r"); // tratamos de leer el archivo para verificar si existe. 
+    if (arch) {
+        log_info(log_storage, "El archivo %s ya existe en %s.", nombre, path);
+        fclose(arch);
+        return;
+    }
+    arch = fopen(path, "w+");
+    if (!arch) {
+        log_error(log_storage, "Error creando %s en %s: %s", nombre, path, strerror(errno));
+        return 0;
+    }
+    fclose(arch);
+    log_info(log_storage, "Archivo %s creado en %s.", nombre, path);
+}
+
+void inicializar_el_fs ( ){
+
+    log_info(log_storage, "Inicializando el FileSystem en %s...", PUNTO_MONTAJE);
+
+    // Ruta superblock.config
+    char path_superblock[256];
+    snprintf(path_superblock, sizeof(path_superblock), "%s/superblock.config", PUNTO_MONTAJE);
+
+    int FS_SIZE = 4096;
+    int BLOCK_SIZE = 128;
+
+    // Crear directorio raíz 
+    crear_directorio_si_no_existe(PUNTO_MONTAJE);
+
+    // VERIFICAR SI HAY QUE resetear el directorio EN LA CONFIG
+    if(strcmp(FRESH_START,"TRUE")){ // se debe crear los archivos en el directorio ppal
+        log_info(log_storage, "FRESH_START=TRUE → Formateando FS desde cero.");
+
+        // Si existe, leemos superblock.config
+        t_config* superblock = NULL;
+        if (access(path_superblock, F_OK) == 0) {
+            superblock = config_create(path_superblock);
+            FS_SIZE = config_get_int_value(superblock, "FS_SIZE");
+            BLOCK_SIZE = config_get_int_value(superblock, "BLOCK_SIZE");
+            config_destroy(superblock);
+            log_info(log_storage, "Superblock existente leído: FS_SIZE=%d, tam_bloque=%d", FS_SIZE, BLOCK_SIZE);
+        } else {
+            // Crear superblock.config si no existe
+            FILE* f = fopen(path_superblock, "w+");
+            if (!f) { perror("Error creando superblock.config"); exit(EXIT_FAILURE); }
+            fprintf(f, "FS_SIZE=%d\nBLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE);
+            fclose(f);
+            log_info(log_storage, "Archivo superblock.config creado.");
+        }
+
+    }
+}
+
+
 int main(int argc, char* argv[]) {
     comenzar_archivo_configuracion(argv[1]);
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
@@ -82,3 +157,5 @@ int main(int argc, char* argv[]) {
     creacion_de_hilos_para_escuchar_workers(fd_storage);
     return 0;
 }
+
+

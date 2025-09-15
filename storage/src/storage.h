@@ -2,6 +2,7 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 #include "../../utils/src/utils/utils.h"
+#include <sys/stat.h>
 t_log* log_storage;
 t_config* config_storage;
 
