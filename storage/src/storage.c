@@ -1,4 +1,13 @@
 #include "./storage.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#define SUPERBLOCK_FILE "superblock.config"
+#define BITMAP_FILE "bitmap.bin"
+#define HASH_INDEX_FILE "blocks_hash_index.config"
+#define DIR_BLOCKS "physical_blocks"
+#define DIR_FILES "files"
+
+
 void iniciar_config_storage(char* ruta_config){
     config_storage = config_create(ruta_config);
     if(config_storage  == NULL){
@@ -75,86 +84,154 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
     free(socket_del_worker); // Liberar el socket
 }
 
-/*
-
-LA FUNCION DE  void inicializar_el_fs hará desde [ hasta ]   lo marco con corchetes
-
-Al iniciar leerá su archivo de configuración, "[" de ser necesario se crearán los archivos y estructuras necesarias para inicializar el FS, 
-de lo contrario leerá los archivos ya existentes para poder atender las peticiones de los Workers "]"  . Creará un servidor multihilo y 
-quedará a la espera de las conexiones de los Workers.
-
-*/
-void crear_directorio_si_no_existe( char* path) {
-    if (access(path, F_OK) != 0) {  // Verificá si PUNTO_MONTAJE existe (archivo o directorio).
-        if (mkdir(path, 0777) == -1) { 
-            perror("Error creando directorio"); // si entro acá es porque no se pudo crear con los permisos para el directorio
+void crear_directorio( char* path) {
+    if (mkdir(path, 0777) == -1) {
+        if (errno == EEXIST) {
+            printf("Directorio %s ya existe.\n", path);
+        } else {
+            fprintf(stderr, "No se pudo crear el directorio %s: %s\n", path, strerror(errno));
             exit(EXIT_FAILURE);
         }
-        log_info(log_storage, "Directorio %s creado.", path); // la funcion mkdir no devolvio un -1 y se creo el directorio
     } else {
-        log_info(log_storage, "Directorio %s ya existe.", path);
+        printf("Directorio %s creado.\n", path);
     }
-}
-void crear_archivo_si_no_existe(char* path, char* nombre) {
-    FILE * arch = fopen(path, "r"); // tratamos de leer el archivo para verificar si existe. 
-    if (arch) {
-        log_info(log_storage, "El archivo %s ya existe en %s.", nombre, path);
-        fclose(arch);
-        return;
-    }
-    arch = fopen(path, "w+");
-    if (!arch) {
-        log_error(log_storage, "Error creando %s en %s: %s", nombre, path, strerror(errno));
-        return 0;
-    }
-    fclose(arch);
-    log_info(log_storage, "Archivo %s creado en %s.", nombre, path);
 }
 
+char* construir_ruta( char* raiz,  char* nombre) {
+    size_t len = strlen(raiz) + strlen(nombre) + 2; // +1 para '/' y +1 para '\0'
+    char* ruta = malloc(len);
+    if (!ruta) {
+        perror("malloc");
+        exit(EXIT_FAILURE);
+    }
+    ruta[0] = '\0';
+    strcat(ruta, raiz);
+    strcat(ruta, "/");
+    strcat(ruta, nombre);
+    return ruta;
+}
+
+void inicializar_superblock(char* ruta_superblock) {
+    //  PARA ESTE CASO EL ARCHIVO YA EXISTE, ENTONCES LEO Y OBTENGO SUS VALORES
+    if (access(ruta_superblock, F_OK) != -1) { 
+        log_info(log_storage,"El archivo %s ya existe, leyendo valores...\n", ruta_superblock);
+
+        t_config* config_superblock = config_create(ruta_superblock);
+        if (config_superblock == NULL) {
+            log_error(log_storage,"Error al leer superblock.config");
+            exit(EXIT_FAILURE);
+        }
+
+        FS_SIZE = config_get_int_value(config_superblock, "FS_SIZE"); // VARIABLE GLOBAL
+        BLOCK_SIZE = config_get_int_value(config_superblock, "BLOCK_SIZE");// VARIABLE GLOBAL
+
+        log_info(log_storage,"Valores leídos:\n  FS_SIZE=%d\n  BLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE);
+        config_destroy(config_superblock);
+        return;
+    }
+
+
+    // PARA ESTE CASO NO EXISTE ENTONCES CREO UNO NUEVO
+    log_info(log_storage,"No existe %s, creando nuevo...\n", ruta_superblock);
+    FILE* archivo_S_block = fopen(ruta_superblock, "w");
+    if (archivo_S_block == NULL) {
+        fprintf(stderr, "No se pudo crear %s: %s\n", ruta_superblock, strerror(errno));
+        exit(EXIT_FAILURE);
+    }
+    FS_SIZE = 4096; // VARIABLE GLOBAL
+    BLOCK_SIZE = 128;// VARIABLE GLOBAL
+
+    fprintf(archivo_S_block, "FS_SIZE=%d\nBLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE); // escribo en el archivo los datos 
+    fclose(archivo_S_block);
+
+    log_info(log_storage,"Archivo %s creado con valores por defecto:\n  FS_SIZE=%d\n  BLOCK_SIZE=%d\n",
+            ruta_superblock, FS_SIZE, BLOCK_SIZE);
+}
+
+
+void inicializar_bitmap(char* ruta_bitMap) {
+
+    return ;
+}
+    
+    
 void inicializar_el_fs ( ){
 
     log_info(log_storage, "Inicializando el FileSystem en %s...", PUNTO_MONTAJE);
 
-    // Ruta superblock.config
-    char path_superblock[256];
-    snprintf(path_superblock, sizeof(path_superblock), "%s/superblock.config", PUNTO_MONTAJE);
-
-    int FS_SIZE = 4096;
-    int BLOCK_SIZE = 128;
 
     // Crear directorio raíz 
-    crear_directorio_si_no_existe(PUNTO_MONTAJE);
+    crear_directorio(PUNTO_MONTAJE);
 
-    // VERIFICAR SI HAY QUE resetear el directorio EN LA CONFIG
-    if(strcmp(FRESH_START,"TRUE")){ // se debe crear los archivos en el directorio ppal
-        log_info(log_storage, "FRESH_START=TRUE → Formateando FS desde cero.");
+    // Si FRESH_START=TRUE → limpiar FS previo
+    if (strcmp(FRESH_START, "TRUE") == 0) {
+        log_info(log_storage,"FRESH_START=TRUE → se formateará el FS desde cero.\n");
 
-        // Si existe, leemos superblock.config
-        t_config* superblock = NULL;
-        if (access(path_superblock, F_OK) == 0) {
-            superblock = config_create(path_superblock);
-            FS_SIZE = config_get_int_value(superblock, "FS_SIZE");
-            BLOCK_SIZE = config_get_int_value(superblock, "BLOCK_SIZE");
-            config_destroy(superblock);
-            log_info(log_storage, "Superblock existente leído: FS_SIZE=%d, tam_bloque=%d", FS_SIZE, BLOCK_SIZE);
-        } else {
-            // Crear superblock.config si no existe
-            FILE* f = fopen(path_superblock, "w+");
-            if (!f) { perror("Error creando superblock.config"); exit(EXIT_FAILURE); }
-            fprintf(f, "FS_SIZE=%d\nBLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE);
-            fclose(f);
-            log_info(log_storage, "Archivo superblock.config creado.");
-        }
+        char ruta[512];
+        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, SUPERBLOCK_FILE); 
+        unlink(ruta); // elimina un archivo (no sirve para directorios)
+        
+        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, BITMAP_FILE); 
+        unlink(ruta); // elimina un archivo (no sirve para directorios)
+        
+        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, HASH_INDEX_FILE); 
+        unlink(ruta); // elimina un archivo (no sirve para directorios)
 
+        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, DIR_BLOCKS); 
+        rmdir(ruta); // elimina un directorio vacío (solo funciona si está vacío).
+        
+        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, DIR_FILES); 
+        rmdir(ruta);// elimina un directorio vacío (solo funciona si está vacío).
+        //free(ruta);// libero el char
     }
+
+    char* ruta_superblock = construir_ruta(PUNTO_MONTAJE, SUPERBLOCK_FILE);
+
+    inicializar_superblock(ruta_superblock);
+
+    int cantidad_bloques = FS_SIZE / BLOCK_SIZE;
+    char* ruta_bitMap = construir_ruta(PUNTO_MONTAJE, BITMAP_FILE);
+
+    inicializar_bitmap(ruta_bitMap);
+                
+    // 5️⃣ Crear blocks_hash_index.config si no existe
+    char* ruta_hash = construir_ruta(PUNTO_MONTAJE, HASH_INDEX_FILE);
+    if (access(ruta_hash, F_OK) == -1) {
+        FILE* f = fopen(ruta_hash, "w");
+        if (!f) {
+            fprintf(stderr, "No se pudo crear %s: %s\n", ruta_hash, strerror(errno));
+            free(ruta_hash);
+            exit(EXIT_FAILURE);
+        }
+        fclose(f);
+        log_info(log_storage, "Archivo %s creado.", ruta_hash);
+    } else {
+        log_info(log_storage, "Archivo %s ya existe.", ruta_hash);
+    }
+    free(ruta_hash);
+
+    // 6️⃣ Crear directorios físicos y lógicos
+    char* ruta_blocks = construir_ruta(PUNTO_MONTAJE, DIR_BLOCKS);
+    crear_directorio(ruta_blocks);
+    free(ruta_blocks);
+
+    char* ruta_files = construir_ruta(PUNTO_MONTAJE, DIR_FILES);
+    crear_directorio(ruta_files);
+    free(ruta_files);
+
+    log_info(log_storage, "FileSystem inicializado correctamente en %s", PUNTO_MONTAJE);
+
 }
+
 
 
 int main(int argc, char* argv[]) {
     comenzar_archivo_configuracion(argv[1]);
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
+    inicializar_el_fs ( );
     creacion_de_hilos_para_escuchar_workers(fd_storage);
+    
     return 0;
 }
 
