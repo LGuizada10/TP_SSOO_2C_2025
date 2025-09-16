@@ -22,7 +22,11 @@ typedef struct
 {
     char* tag_name;
     int size;
+<<<<<<< HEAD
     //file_status status;
+=======
+    file_status status;
+>>>>>>> refs/remotes/origin/main
     t_list* physical_blocks;
     pthread_mutex_t mutex_metadata;
 } t_tag_metadata;
