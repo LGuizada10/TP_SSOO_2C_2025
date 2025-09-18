@@ -12,12 +12,15 @@ int RETARDO_OPERACION;
 int RETARDO_ACCESO_BLOQUE;
 int LOG_LEVEL;
 void se_conecta_un_worker_al_storage(int* socket_del_worker);
+void funcion_para_create_file (char* nombre_file, char* tag);
 
 // ESTRUCTURAS ADMINISTRATIVAS
-enum file_status {
+typedef enum {
     WORK_IN_PROGRESS,
     COMMITED
-};
+} file_status;
+
+//NO SE SI ES NECESARIO LA ESTRUCTURA T_TAG PERO ME CIERRA MAS QUE T_FIL
 typedef struct
 {
     char* tag_name;
@@ -26,6 +29,8 @@ typedef struct
     t_list* physical_blocks;
     pthread_mutex_t mutex_metadata;
 } t_tag_metadata;
+
+//NO SE SI ES NECESARIO LA ESTRUCTURA T_FILE
 typedef struct
 {
     char* file_name;
