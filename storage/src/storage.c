@@ -79,6 +79,9 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
 
             funcion_para_create_file (nombre_file, tag);
 
+            free(nombre_file);
+            free(tag);
+
             t_buffer* buffer_respuesta_creacion_file = crear_buffer();
             cargar_string_al_buff(buffer_respuesta_creacion_file, "OK");
             t_paquete* paquete_respuesta_creacion_file = crear_super_paquete(CREACION_FILE, buffer_respuesta_creacion_file);
@@ -244,7 +247,7 @@ void inicializar_el_fs ( ){
     log_info(log_storage,"ruta del blocks: %s",ruta_blocks);
     free(ruta_blocks);
 
-    char* path_files_dir = construir_ruta(PUNTO_MONTAJE, DIR_FILES);
+    path_files_dir = construir_ruta(PUNTO_MONTAJE, DIR_FILES);
     log_info(log_storage,"ruta de path_files_dir: %s",path_files_dir);
     crear_directorio(path_files_dir);
 
@@ -256,13 +259,17 @@ void inicializar_el_fs ( ){
 
 
 void funcion_para_create_file (char* nombre_file, char* tag){
-
-
+    log_info(log_storage, "nombre del archivo %s ", nombre_file);
+    log_info(log_storage, "direccion raiz del archivo %s ", path_files_dir);
     pthread_mutex_lock(&mutex_global_files_metadata);
-    char* ruta_file[512];
-    string_append(&ruta_file, path_files_dir);
-    string_append(&ruta_file, "/");
-    string_append(&ruta_file, nombre_file);
+    
+    char* ruta_file = construir_ruta(path_files_dir,nombre_file);
+    log_info(log_storage, "RUTA DEL ARCHIVO %s ", ruta_file);
+
+    //char ruta_file[512];
+    //string_append(&ruta_file, path_files_dir);
+    //string_append(&ruta_file, "/");
+    //string_append(&ruta_file, nombre_file);
     log_info(log_storage, "Se crea el directorio fisico del file %s en %s", nombre_file, ruta_file);
     crear_directorio(ruta_file);
 
@@ -309,8 +316,7 @@ void funcion_para_create_file (char* nombre_file, char* tag){
 
     pthread_mutex_unlock(&mutex_global_files_metadata);
 
-    free(nombre_file);
-    free(tag);
+
     free(ruta_file);
     free(ruta_tag);
     free(ruta_metadata);
@@ -323,7 +329,10 @@ int main(int argc, char* argv[]) {
     pthread_mutex_init(&mutex_global_blocks_hash_index, NULL);
     pthread_mutex_init(&mutex_global_files_metadata, NULL);
     pthread_mutex_init(&mutex_connected_workers_list, NULL);
-    
+    global_files_metadata = dictionary_create();
+
+
+
     comenzar_archivo_configuracion(argv[1]);
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
