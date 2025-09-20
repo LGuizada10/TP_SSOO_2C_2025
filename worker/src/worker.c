@@ -1,7 +1,29 @@
 #include "./worker.h"
 
+t_log* log_worker;
+t_config* config_worker;
+
+char* IP_MASTER;
+char* PUERTO_MASTER;
+char* IP_STORAGE;
+char* PUERTO_STORAGE;
+char* ALGORITMO_REEMPLAZO;
+
+int TAM_MEMORIA;
+int RETARDO_MEMORIA;
+char* PATH_SCRIPTS;
+int LOG_LEVEL;
+int BLOCK_SIZE;
+
+int fd_master;
+int fd_storage;
+int worker_id;
+
+t_internal_memory* internal_memory;
+int current_query_id;
+
 void comenzar_archivo_configuracion(char* configuracion){
-    log_worker = iniciar_logger("storage.log","STORAGE", LOG_LEVEL_INFO);
+    log_worker = iniciar_logger("worker.log","WORKER", LOG_LEVEL_INFO);
 	iniciar_config_worker(configuracion);    
 }
 
@@ -20,52 +42,18 @@ void iniciar_config_worker(char* ruta_config){
     ALGORITMO_REEMPLAZO = config_get_string_value(config_worker, "ALGORITMO_REEMPLAZO");
     PATH_SCRIPTS = config_get_string_value(config_worker, "PATH_SCRIPTS");
     LOG_LEVEL = config_get_int_value(config_worker, "LOG_LEVEL");
-    
 }
-
-
-void conectarse_a_master(int id_worker){
-    log_info(log_worker,"Conectandose al Master");
-    int fd_master = crear_conexion(IP_MASTER,PUERTO_MASTER);
-    t_buffer* buffer_conectar_a_master = crear_buffer();
-    cargar_int_al_buff(buffer_conectar_a_master,id_worker);
-    t_paquete* paquete_conectar_a_master = crear_super_paquete(HANDSHAKE_MASTER_WORKER, buffer_conectar_a_master);
-    enviar_paquete(paquete_conectar_a_master, fd_master);
-    eliminar_paquete(paquete_conectar_a_master);
-    bool key = true;
-    while (key){
-        op_code cod_op = recibir_operacion(fd_master);
-        log_info(log_worker, "Codigo de operacion recibido de master: %d",cod_op);
-        switch (cod_op) {
-        case HANDSHAKE_MASTER_WORKER:
-            t_buffer* buffer_hand_master_qc = recibir_buffer(fd_master);
-            char*  mensaje_recibido = extraer_string_buffer(buffer_hand_master_qc);
-            log_info(log_worker,"Recibi mensaje del Master con %s", mensaje_recibido);
-            free(buffer_hand_master_qc);
-            free(mensaje_recibido);
-            break;
-        case -1:
-            log_error(log_worker, "Cerrando conexion con el master %d",fd_master);
-            key=false;
-            break;
-        default:
-            log_warning(log_worker,"Respuesta desconocida del master");
-            continue;
-            break;
-        }
-    }
-}
-
 
 void conectarse_a_storage(){
     log_info(log_worker,"Conectandose al Storage");
-    int fd_storage = crear_conexion(IP_STORAGE,PUERTO_STORAGE);
+    fd_storage = crear_conexion(IP_STORAGE,PUERTO_STORAGE);
     t_buffer* buffer_conectar_a_storage = crear_buffer();
     cargar_string_al_buff(buffer_conectar_a_storage,"Hola storage, soy el worker");
     t_paquete* paquete_conectar_a_storage = crear_super_paquete(HANDSHAKE_STORAGE_WORKER, buffer_conectar_a_storage);
     enviar_paquete(paquete_conectar_a_storage, fd_storage);
     eliminar_paquete(paquete_conectar_a_storage);
-    // respuesta del storage
+    
+    // Recibir handshake del storage y obtener BLOCK_SIZE
     bool key = true;
     while (key){
         op_code cod_op = recibir_operacion(fd_storage);
@@ -73,15 +61,16 @@ void conectarse_a_storage(){
         switch (cod_op) {
         case HANDSHAKE_STORAGE_WORKER:
             t_buffer* buffer_hand_storage_worker = recibir_buffer(fd_storage);
-            char*  mensaje_recibido = extraer_string_buffer(buffer_hand_storage_worker);
-            log_info(log_worker,"Recibi mensaje del STORAGE con %s", mensaje_recibido);
+            char* mensaje_recibido = extraer_string_buffer(buffer_hand_storage_worker);
+            BLOCK_SIZE = extraer_int_buffer(buffer_hand_storage_worker); // Obtener tamaño de bloque
+            log_info(log_worker,"Recibi mensaje del STORAGE: %s, BLOCK_SIZE: %d", mensaje_recibido, BLOCK_SIZE);
             free(buffer_hand_storage_worker);
             free(mensaje_recibido);
             key=false;
             break;
         case -1:
             log_error(log_worker, "Cerrando conexion con el storage %d",fd_storage);
-            key=false;
+            exit(EXIT_FAILURE);
             break;
         default:
             log_warning(log_worker,"Respuesta desconocida del storage");
@@ -90,13 +79,445 @@ void conectarse_a_storage(){
         }
     }
 }
+
+void conectarse_a_master(int id_worker){
+    log_info(log_worker,"Conectandose al Master");
+    fd_master = crear_conexion(IP_MASTER,PUERTO_MASTER);
+    worker_id = id_worker;
+    
+    t_buffer* buffer_conectar_a_master = crear_buffer();
+    cargar_int_al_buff(buffer_conectar_a_master,id_worker);
+    t_paquete* paquete_conectar_a_master = crear_super_paquete(HANDSHAKE_MASTER_WORKER, buffer_conectar_a_master);
+    enviar_paquete(paquete_conectar_a_master, fd_master);
+    eliminar_paquete(paquete_conectar_a_master);
+    
+    // Recibir confirmacion del handshake
+    op_code cod_op = recibir_operacion(fd_master);
+    if(cod_op == HANDSHAKE_MASTER_WORKER) {
+        t_buffer* buffer_hand_master = recibir_buffer(fd_master);
+        char* mensaje_recibido = extraer_string_buffer(buffer_hand_master);
+        log_info(log_worker,"Recibi mensaje del Master: %s", mensaje_recibido);
+        free(buffer_hand_master);
+        free(mensaje_recibido);
+    }
+    
+    // Iniciar hilo para manejar comunicacion continua con master
+    pthread_t hilo_master;
+    pthread_create(&hilo_master, NULL, (void*)manejar_comunicacion_master, NULL);
+    pthread_detach(hilo_master);
+}
+
+void inicializar_memoria_interna(){
+    internal_memory = malloc(sizeof(t_internal_memory));
+    internal_memory->memory_space = malloc(TAM_MEMORIA);
+    internal_memory->total_pages = TAM_MEMORIA / BLOCK_SIZE;
+    internal_memory->used_pages = 0;
+    internal_memory->page_tables = dictionary_create();
+    internal_memory->physical_pages = list_create();
+    internal_memory->clock_pointer = 0;
+    internal_memory->frame_table = calloc(internal_memory->total_pages, sizeof(bool)); // false = libre
+    pthread_mutex_init(&internal_memory->memory_mutex, NULL);
+    
+    log_info(log_worker, "Memoria interna inicializada. Tamaño: %d bytes, Páginas disponibles: %d", 
+             TAM_MEMORIA, internal_memory->total_pages);
+}
+
+void manejar_comunicacion_master(){
+    bool key = true;
+    while (key){
+        op_code cod_op = recibir_operacion(fd_master);
+        log_info(log_worker, "Codigo de operacion recibido de master: %d",cod_op);
+        switch (cod_op) {
+        case HANDSHAKE_MASTER_WORKER:
+            // manejado en conectarse_a_master
+            break;
+        case -1:
+            log_error(log_worker, "Cerrando conexion con el master %d",fd_master);
+            key=false;
+            break;
+        default:
+            // Asumo que es una solicitud de query
+            // TODO: ver
+            t_buffer* buffer_query = recibir_buffer(fd_master);
+            int query_id = extraer_int_buffer(buffer_query);
+            char* query_path = extraer_string_buffer(buffer_query);
+            log_info(log_worker, "## Query %d: Se recibe la Query. El path de operaciones es: %s", query_id, query_path);
+            
+            // Procesar query en un hilo separado
+            pthread_t hilo_query;
+            typedef struct {
+                int id;
+                char* path;
+            } query_args;
+            
+            query_args* args = malloc(sizeof(query_args));
+            args->id = query_id;
+            args->path = strdup(query_path);
+            
+            pthread_create(&hilo_query, NULL, (void*)procesar_query_hilo, args);
+            pthread_detach(hilo_query);
+            
+            free(buffer_query);
+            free(query_path);
+            break;
+        }
+    }
+}
+
+void procesar_query(int query_id, char* query_path) {
+    current_query_id = query_id; // Establecer ID actual para logs
+    
+    // Construir ruta completa del archivo
+    char* ruta_completa = malloc(strlen(PATH_SCRIPTS) + strlen(query_path) + 2);
+    sprintf(ruta_completa, "%s/%s", PATH_SCRIPTS, query_path);
+    
+    FILE* archivo_query = fopen(ruta_completa, "r");
+    if(!archivo_query) {
+        log_error(log_worker, "No se pudo abrir el archivo de query: %s", ruta_completa);
+        free(ruta_completa);
+        return;
+    }
+    
+    char linea[256];
+    int pc = 0;
+    
+    while(fgets(linea, sizeof(linea), archivo_query)) {
+        
+        linea[strcspn(linea, "\n")] = 0;
+        
+        if(strlen(linea) == 0) continue; // Saltar lineas vacias
+        
+        // Log obligatorio: FETCH
+        log_info(log_worker, "## Query %d: FETCH - Program Counter: %d - %s", query_id, pc, linea);
+        
+        t_instruction* instruccion = parsear_instruccion(linea);
+        if(instruccion) {
+            ejecutar_instruccion(instruccion);
+            
+            // Log obligatorio: Instruccion realizada
+            log_info(log_worker, "## Query %d: - Instrucción realizada: %s", query_id, linea);
+            
+            liberar_instruccion(instruccion);
+            
+            if(instruccion->type == INSTR_END) {
+                break;
+            }
+        }
+        pc++;
+    }
+    
+    fclose(archivo_query);
+    free(ruta_completa);
+    log_info(log_worker, "Query %d finalizada", query_id);
+}
+
+t_instruction* parsear_instruccion(char* linea) {
+    t_instruction* instruccion = malloc(sizeof(t_instruction));
+    memset(instruccion, 0, sizeof(t_instruction));
+    
+    char* token = strtok(linea, " ");
+    if(!token) {
+        free(instruccion);
+        return NULL;
+    }
+    
+    if(strcmp(token, "CREATE") == 0) {
+        instruccion->type = INSTR_CREATE;
+        char* file_tag = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        
+    } else if(strcmp(token, "TRUNCATE") == 0) {
+        instruccion->type = INSTR_TRUNCATE;
+        char* file_tag = strtok(NULL, " ");
+        char* size_str = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        instruccion->size = atoi(size_str);
+        
+    } else if(strcmp(token, "WRITE") == 0) {
+        instruccion->type = INSTR_WRITE;
+        char* file_tag = strtok(NULL, " ");
+        char* address_str = strtok(NULL, " ");
+        char* content = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        instruccion->address = atoi(address_str);
+        instruccion->content = strdup(content);
+        
+    } else if(strcmp(token, "READ") == 0) {
+        instruccion->type = INSTR_READ;
+        char* file_tag = strtok(NULL, " ");
+        char* address_str = strtok(NULL, " ");
+        char* size_str = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        instruccion->address = atoi(address_str);
+        instruccion->size = atoi(size_str);
+        
+    } else if(strcmp(token, "TAG") == 0) {
+        instruccion->type = INSTR_TAG;
+        char* src_file_tag = strtok(NULL, " ");
+        char* dest_file_tag = strtok(NULL, " ");
+        char* src_colon = strchr(src_file_tag, ':');
+        char* dest_colon = strchr(dest_file_tag, ':');
+        *src_colon = '\0';
+        *dest_colon = '\0';
+        instruccion->file_name = strdup(src_file_tag);
+        instruccion->tag = strdup(src_colon + 1);
+        instruccion->dest_file_name = strdup(dest_file_tag);
+        instruccion->dest_tag = strdup(dest_colon + 1);
+        
+    } else if(strcmp(token, "COMMIT") == 0) {
+        instruccion->type = INSTR_COMMIT;
+        char* file_tag = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        
+    } else if(strcmp(token, "FLUSH") == 0) {
+        instruccion->type = INSTR_FLUSH;
+        char* file_tag = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        
+    } else if(strcmp(token, "DELETE") == 0) {
+        instruccion->type = INSTR_DELETE;
+        char* file_tag = strtok(NULL, " ");
+        char* colon = strchr(file_tag, ':');
+        *colon = '\0';
+        instruccion->file_name = strdup(file_tag);
+        instruccion->tag = strdup(colon + 1);
+        
+    } else if(strcmp(token, "END") == 0) {
+        instruccion->type = INSTR_END;
+        
+    } else {
+        log_warning(log_worker, "Instrucción desconocida: %s", token);
+        free(instruccion);
+        return NULL;
+    }
+    
+    return instruccion;
+}
+
+void ejecutar_instruccion(t_instruction* instruccion) {
+    switch(instruccion->type) {
+        case INSTR_CREATE:
+            ejecutar_create(instruccion->file_name, instruccion->tag);
+            break;
+        case INSTR_TRUNCATE:
+            ejecutar_truncate(instruccion->file_name, instruccion->tag, instruccion->size);
+            break;
+        case INSTR_WRITE:
+            ejecutar_write(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->content);
+            break;
+        case INSTR_READ:
+            ejecutar_read(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->size);
+            break;
+        case INSTR_TAG:
+            ejecutar_tag(instruccion->file_name, instruccion->tag, instruccion->dest_file_name, instruccion->dest_tag);
+            break;
+        case INSTR_COMMIT:
+            ejecutar_commit(instruccion->file_name, instruccion->tag);
+            break;
+        case INSTR_FLUSH:
+            ejecutar_flush(instruccion->file_name, instruccion->tag);
+            break;
+        case INSTR_DELETE:
+            ejecutar_delete(instruccion->file_name, instruccion->tag);
+            break;
+        case INSTR_END:
+            log_info(log_worker, "Finalizando query");
+            break;
+    }
+}
+
+void ejecutar_create(char* file_name, char* tag) {
+    log_info(log_worker, "CREATE %s:%s", file_name, tag);
+    enviar_create_storage(file_name, tag);
+}
+
+void ejecutar_truncate(char* file_name, char* tag, int size) {
+    log_info(log_worker, "TRUNCATE %s:%s %d", file_name, tag, size);
+    enviar_truncate_storage(file_name, tag, size);
+}
+
+void ejecutar_write(char* file_name, char* tag, int address, char* content) {
+    log_info(log_worker, "WRITE %s:%s %d %s", file_name, tag, address, content);
+    
+    int page_number = calcular_numero_pagina(address);
+    int offset = calcular_offset_pagina(address);
+    int content_len = strlen(content);
+    
+    // Obtener pagina (cargarla si es necesario)
+    t_page* page = obtener_pagina(file_name, tag, page_number);
+    if(!page) {
+        log_error(log_worker, "No se pudo obtener la página para WRITE");
+        return;
+    }
+    
+    simular_retardo_memoria();
+    
+    // Calcular direccion fisica
+    int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
+    
+    log_info(log_worker, "Query %d: Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", 
+             current_query_id, direccion_fisica, content);
+    
+    // Escribir en la pagina
+    memcpy((char*)page->content + offset, content, content_len);
+    page->modified = true;
+    algoritmo_lru_actualizar(page);
+    
+    log_info(log_worker, "WRITE completado en página %d offset %d", page_number, offset);
+}
+
+void ejecutar_read(char* file_name, char* tag, int address, int size) {
+    log_info(log_worker, "READ %s:%s %d %d", file_name, tag, address, size);
+    
+    int page_number = calcular_numero_pagina(address);
+    int offset = calcular_offset_pagina(address);
+    
+    // Obtener pagina (cargarla si es necesario)
+    t_page* page = obtener_pagina(file_name, tag, page_number);
+    if(!page) {
+        log_error(log_worker, "No se pudo obtener la página para READ");
+        return;
+    }
+    
+    simular_retardo_memoria();
+    
+    // Calcular direccion física
+    int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
+    
+    // Leer contenido de la pagina
+    void* data = malloc(size);
+    memcpy(data, (char*)page->content + offset, size);
+    
+    log_info(log_worker, "Query %d: Acción: LEER - Dirección Física: %d - Valor: %.*s", 
+             current_query_id, direccion_fisica, size, (char*)data);
+    
+    algoritmo_lru_actualizar(page);
+    
+    // Enviar resultado al master
+    enviar_resultado_read_master(data, size);
+    
+    free(data);
+    log_info(log_worker, "READ completado en página %d offset %d", page_number, offset);
+}
+
+void ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
+    log_info(log_worker, "TAG %s:%s %s:%s", src_file, src_tag, dest_file, dest_tag);
+    enviar_tag_storage(src_file, src_tag, dest_file, dest_tag);
+}
+
+void ejecutar_commit(char* file_name, char* tag) {
+    log_info(log_worker, "COMMIT %s:%s", file_name, tag);
+    
+    // Hacer FLUSH  antes del COMMIT
+    ejecutar_flush(file_name, tag);
+    
+    // Enviar COMMIT al storage
+    enviar_commit_storage(file_name, tag);
+}
+
+void ejecutar_flush(char* file_name, char* tag) {
+    log_info(log_worker, "FLUSH %s:%s", file_name, tag);
+    
+    pthread_mutex_lock(&internal_memory->memory_mutex);
+    
+    // Buscar todas las paginas modificadas del file:tag y escribirlas al storage
+    char* key = crear_file_tag_key(file_name, tag);
+    t_page_table* page_table = dictionary_get(internal_memory->page_tables, key);
+    
+    if(page_table) {
+        for(int i = 0; i < list_size(page_table->pages); i++) {
+            t_page* page = list_get(page_table->pages, i);
+            if(page->modified && page->present) {
+                escribir_pagina_en_storage(page);
+                page->modified = false;
+            }
+        }
+    }
+    
+    free(key);
+    pthread_mutex_unlock(&internal_memory->memory_mutex);
+}
+
+void ejecutar_delete(char* file_name, char* tag) {
+    log_info(log_worker, "DELETE %s:%s", file_name, tag);
+    
+    // Limpiar paginas de memoria interna del file:tag
+    pthread_mutex_lock(&internal_memory->memory_mutex);
+    char* key = crear_file_tag_key(file_name, tag);
+    t_page_table* page_table = dictionary_get(internal_memory->page_tables, key);
+    
+    if(page_table) {
+        // Liberar marcos y paginas del file:tag
+        for(int i = 0; i < list_size(page_table->pages); i++) {
+            t_page* page = list_get(page_table->pages, i);
+            if(page->present) {
+                log_info(log_worker, "Query %d: Se libera el Marco: %d perteneciente al - File: %s - Tag: %s", 
+                         current_query_id, page->frame_number, file_name, tag);
+                
+                liberar_marco(page->frame_number);
+                internal_memory->used_pages--;
+                
+                // Remover de lista fisica
+                for(int j = 0; j < list_size(internal_memory->physical_pages); j++) {
+                    t_page* p = list_get(internal_memory->physical_pages, j);
+                    if(p == page) {
+                        list_remove(internal_memory->physical_pages, j);
+                        break;
+                    }
+                }
+            }
+            free(page->file_tag.file_name);
+            free(page->file_tag.tag);
+            free(page->content);
+        }
+        
+        list_destroy_and_destroy_elements(page_table->pages, free);
+        pthread_mutex_destroy(&page_table->mutex);
+        free(page_table);
+        dictionary_remove(internal_memory->page_tables, key);
+    }
+    
+    free(key);
+    pthread_mutex_unlock(&internal_memory->memory_mutex);
+    
+    // Enviar DELETE al storage
+    enviar_delete_storage(file_name, tag);
+}
     
 int main(int argc, char* argv[]) {
+    if(argc < 3) {
+        printf("Uso: %s <archivo_config> <ID_worker>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    
     comenzar_archivo_configuracion(argv[1]);
     conectarse_a_storage();
-    //argv[1]; // archivo de configuracion
-    //argv[2]; // ID del worker
+    inicializar_memoria_interna();
     conectarse_a_master(atoi(argv[2]));
+    
+    // Mantener el programa activo
+    log_info(log_worker, "Worker %d iniciado correctamente", atoi(argv[2]));
+    while(1) {
+        sleep(1);
+    }
     
     return 0;
 }

@@ -1,0 +1,409 @@
+#include "./worker.h"
+
+// ========================== FUNCIONES DE MEMORIA INTERNA ==========================
+
+t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
+    pthread_mutex_lock(&internal_memory->memory_mutex);
+    
+    char* key = crear_file_tag_key(file_name, tag);
+    t_page_table* page_table = dictionary_get(internal_memory->page_tables, key);
+    
+    if(!page_table) {
+        // Crear nueva tabla de paginas
+        page_table = malloc(sizeof(t_page_table));
+        page_table->pages = list_create();
+        pthread_mutex_init(&page_table->mutex, NULL);
+        dictionary_put(internal_memory->page_tables, key, page_table);
+    }
+    
+    // Buscar la pagina en la tabla
+    t_page* page = NULL;
+    for(int i = 0; i < list_size(page_table->pages); i++) {
+        t_page* p = list_get(page_table->pages, i);
+        if(p->page_number == page_number && p->present) {
+            page = p;
+            break;
+        }
+    }
+    
+    if(!page) {
+        // Log obligatorio: Memoria Miss
+        log_info(log_worker, "Query %d: - Memoria Miss - File: %s - Tag: %s - Pagina: %d", 
+                 current_query_id, file_name, tag, page_number);
+        
+        // Página no esta en memoria, cargar desde storage
+        page = cargar_pagina_desde_storage(file_name, tag, page_number);
+        if(page) {
+            // Verificar si hay espacio en memoria
+            if(internal_memory->used_pages >= internal_memory->total_pages) {
+                // Seleccionar victima y reemplazar
+                t_page* victima = seleccionar_victima();
+                if(victima) {
+                    log_info(log_worker, "## Query %d: Se reemplaza la página %s:%s/%d por la %s:%s/%d", 
+                             current_query_id, 
+                             victima->file_tag.file_name, victima->file_tag.tag, victima->page_number,
+                             file_name, tag, page_number);
+                    
+                    if(victima->modified) {
+                        escribir_pagina_en_storage(victima);
+                    }
+                    
+                    log_info(log_worker, "Query %d: Se libera el Marco: %d perteneciente al - File: %s - Tag: %s", 
+                             current_query_id, victima->frame_number, victima->file_tag.file_name, victima->file_tag.tag);
+                    
+                    // Reutilizar el marco de la victima
+                    page->frame_number = victima->frame_number;
+                    victima->present = false;
+                } else {
+                    // Asignar nuevo marco
+                    page->frame_number = asignar_marco_libre();
+                    internal_memory->used_pages++;
+                }
+            } else {
+                // Asignar marco libre
+                page->frame_number = asignar_marco_libre();
+                internal_memory->used_pages++;
+            }
+            
+            page->present = true;
+            list_add(page_table->pages, page);
+            list_add(internal_memory->physical_pages, page);
+            
+            // Log obligatorio: Bloque ingresado en Memoria y Asignar Marco
+            log_info(log_worker, "Query %d: - Memoria Add - File: %s - Tag: %s - Pagina: %d - Marco: %d", 
+                     current_query_id, file_name, tag, page_number, page->frame_number);
+            log_info(log_worker, "Query %d: Se asigna el Marco: %d a la Página: %d perteneciente al - File: %s - Tag: %s", 
+                     current_query_id, page->frame_number, page_number, file_name, tag);
+        }
+    }
+    
+    free(key);
+    pthread_mutex_unlock(&internal_memory->memory_mutex);
+    return page;
+}
+
+t_page* cargar_pagina_desde_storage(char* file_name, char* tag, int page_number) {
+    log_info(log_worker, "Cargando página %d del file %s:%s desde storage", page_number, file_name, tag);
+    
+    void* data = recibir_read_block_storage(file_name, tag, page_number);
+    if(!data) {
+        log_warning(log_worker, "No se pudo cargar página desde storage");
+        return NULL;
+    }
+    
+    t_page* page = malloc(sizeof(t_page));
+    page->file_tag = crear_file_tag(file_name, tag);
+    page->page_number = page_number;
+    page->modified = false;
+    page->present = false;
+    page->content = malloc(BLOCK_SIZE);
+    memcpy(page->content, data, BLOCK_SIZE);
+    page->last_access = time(NULL);
+    page->clock_bit = 1;
+    page->frame_number = -1; // Se asigna en obtener_pagina
+    
+    free(data);
+    return page;
+}
+
+void escribir_pagina_en_storage(t_page* page) {
+    log_info(log_worker, "Escribiendo página %d del file %s:%s en storage", 
+             page->page_number, page->file_tag.file_name, page->file_tag.tag);
+    
+    enviar_write_block_storage(page->file_tag.file_name, page->file_tag.tag, 
+                              page->page_number, page->content);
+}
+
+t_page* seleccionar_victima() {
+    if(strcmp(ALGORITMO_REEMPLAZO, "LRU") == 0) {
+        return algoritmo_lru_seleccionar_victima();
+    } else if(strcmp(ALGORITMO_REEMPLAZO, "CLOCK-M") == 0) {
+        return algoritmo_clock_seleccionar_victima();
+    }
+    return NULL;
+}
+
+void algoritmo_lru_actualizar(t_page* page) {
+    page->last_access = time(NULL);
+}
+
+t_page* algoritmo_lru_seleccionar_victima() {
+    t_page* victima = NULL;
+    time_t oldest_time = time(NULL);
+    
+    for(int i = 0; i < list_size(internal_memory->physical_pages); i++) {
+        t_page* page = list_get(internal_memory->physical_pages, i);
+        if(page->present && page->last_access < oldest_time) {
+            oldest_time = page->last_access;
+            victima = page;
+        }
+    }
+    
+    if(victima) {
+        log_info(log_worker, "LRU: Seleccionada víctima página %d del file %s:%s", 
+                 victima->page_number, victima->file_tag.file_name, victima->file_tag.tag);
+    }
+    
+    return victima;
+}
+
+t_page* algoritmo_clock_seleccionar_victima() {
+    int intentos = 0;
+    int total_pages = list_size(internal_memory->physical_pages);
+    
+    while(intentos < total_pages * 2) { // Maximo 2 vueltas completas
+        if(internal_memory->clock_pointer >= total_pages) {
+            internal_memory->clock_pointer = 0;
+        }
+        
+        t_page* page = list_get(internal_memory->physical_pages, internal_memory->clock_pointer);
+        
+        if(page->present) {
+            if(page->clock_bit == 0) {
+                log_info(log_worker, "CLOCK-M: Seleccionada víctima página %d del file %s:%s", 
+                         page->page_number, page->file_tag.file_name, page->file_tag.tag);
+                internal_memory->clock_pointer++;
+                return page;
+            } else {
+                page->clock_bit = 0; // Segunda oportunidad
+            }
+        }
+        
+        internal_memory->clock_pointer++;
+        intentos++;
+    }
+    
+    // Si no encuentra ninguna, selecciona la primera disponible
+    for(int i = 0; i < total_pages; i++) {
+        t_page* page = list_get(internal_memory->physical_pages, i);
+        if(page->present) {
+            log_warning(log_worker, "CLOCK-M: Forzando selección de víctima página %d", page->page_number);
+            return page;
+        }
+    }
+    
+    return NULL;
+}
+
+void simular_retardo_memoria() {
+    usleep(RETARDO_MEMORIA * 1000); 
+}
+
+// ========================== COMUNICACIÓN CON STORAGE ==========================
+
+void enviar_create_storage(char* file_name, char* tag) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    
+    t_paquete* paquete = crear_super_paquete(CREACION_FILE, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == CREACION_FILE) {
+        log_info(log_worker, "CREATE confirmado por storage para %s:%s", file_name, tag);
+    } else {
+        log_error(log_worker, "Error en CREATE para %s:%s", file_name, tag);
+    }
+}
+
+void enviar_truncate_storage(char* file_name, char* tag, int size) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    cargar_int_al_buff(buffer, size);
+    
+    t_paquete* paquete = crear_super_paquete(TRUNCADO_ARCHIVO, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == TRUNCADO_ARCHIVO) {
+        log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s", file_name, tag);
+    } else {
+        log_error(log_worker, "Error en TRUNCATE para %s:%s", file_name, tag);
+    }
+}
+
+void enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, src_file);
+    cargar_string_al_buff(buffer, src_tag);
+    cargar_string_al_buff(buffer, dest_file);
+    cargar_string_al_buff(buffer, dest_tag);
+    
+    t_paquete* paquete = crear_super_paquete(TAG_FILE, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == TAG_FILE) {
+        log_info(log_worker, "TAG confirmado por storage: %s:%s -> %s:%s", src_file, src_tag, dest_file, dest_tag);
+    } else {
+        log_error(log_worker, "Error en TAG: %s:%s -> %s:%s", src_file, src_tag, dest_file, dest_tag);
+    }
+}
+
+void enviar_commit_storage(char* file_name, char* tag) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    
+    t_paquete* paquete = crear_super_paquete(COMMIT_TAG, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == COMMIT_TAG) {
+        log_info(log_worker, "COMMIT confirmado por storage para %s:%s", file_name, tag);
+    } else {
+        log_error(log_worker, "Error en COMMIT para %s:%s", file_name, tag);
+    }
+}
+
+void enviar_delete_storage(char* file_name, char* tag) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    
+    t_paquete* paquete = crear_super_paquete(ELIMINAR_TAG, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ELIMINAR_TAG) {
+        log_info(log_worker, "DELETE confirmado por storage para %s:%s", file_name, tag);
+    } else {
+        log_error(log_worker, "Error en DELETE para %s:%s", file_name, tag);
+    }
+}
+
+void enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    cargar_int_al_buff(buffer, block_number);
+    cargar_void_al_buff(buffer, data);
+    
+    t_paquete* paquete = crear_super_paquete(ESCRITURA_BLOQUE, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir confirmacion del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ESCRITURA_BLOQUE) {
+        log_info(log_worker, "WRITE_BLOCK confirmado por storage para %s:%s bloque %d", file_name, tag, block_number);
+    } else {
+        log_error(log_worker, "Error en WRITE_BLOCK para %s:%s bloque %d", file_name, tag, block_number);
+    }
+}
+
+void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
+    t_buffer* buffer = crear_buffer();
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    cargar_int_al_buff(buffer, block_number);
+    
+    t_paquete* paquete = crear_super_paquete(LECTURA_BLOQUE, buffer);
+    enviar_paquete(paquete, fd_storage);
+    eliminar_paquete(paquete);
+    
+    // Recibir respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == LECTURA_BLOQUE) {
+        t_buffer* buffer_respuesta = recibir_buffer(fd_storage);
+        void* data = extraer_buffer(buffer_respuesta);
+        log_info(log_worker, "READ_BLOCK recibido desde storage para %s:%s bloque %d", file_name, tag, block_number);
+        free(buffer_respuesta);
+        return data;
+    } else {
+        log_error(log_worker, "Error en READ_BLOCK para %s:%s bloque %d", file_name, tag, block_number);
+        return NULL;
+    }
+}
+
+// ========================== COMUNICACION CON MASTER ==========================
+
+void enviar_resultado_read_master(void* data, int size) {
+    t_buffer* buffer = crear_buffer();
+    cargar_int_al_buff(buffer, size);
+    cargar_void_al_buff(buffer, data);
+    
+    t_paquete* paquete = crear_super_paquete(LECTURA_BLOQUE, buffer);
+    enviar_paquete(paquete, fd_master);
+    eliminar_paquete(paquete);
+    
+    log_info(log_worker, "Resultado de READ enviado al Master (%d bytes)", size);
+}
+
+
+char* crear_file_tag_key(char* file_name, char* tag) {
+    int len = strlen(file_name) + strlen(tag) + 2; // +1 para ':' y +1 para '\0'
+    char* key = malloc(len);
+    sprintf(key, "%s:%s", file_name, tag);
+    return key;
+}
+
+t_file_tag crear_file_tag(char* file_name, char* tag) {
+    t_file_tag ft;
+    ft.file_name = strdup(file_name);
+    ft.tag = strdup(tag);
+    return ft;
+}
+
+int calcular_numero_pagina(int address) {
+    return address / BLOCK_SIZE;
+}
+
+int calcular_offset_pagina(int address) {
+    return address % BLOCK_SIZE;
+}
+
+void liberar_instruccion(t_instruction* instruccion) {
+    if(instruccion->file_name) free(instruccion->file_name);
+    if(instruccion->tag) free(instruccion->tag);
+    if(instruccion->content) free(instruccion->content);
+    if(instruccion->dest_file_name) free(instruccion->dest_file_name);
+    if(instruccion->dest_tag) free(instruccion->dest_tag);
+    free(instruccion);
+}
+
+void procesar_query_hilo(void* args_ptr) {
+    typedef struct {
+        int id;
+        char* path;
+    } query_args;
+    
+    query_args* args = (query_args*)args_ptr;
+    procesar_query(args->id, args->path);
+    free(args->path);
+    free(args);
+}
+
+// ========================== MANEJO DE MARCOS ==========================
+
+int asignar_marco_libre() {
+    for(int i = 0; i < internal_memory->total_pages; i++) {
+        if(!internal_memory->frame_table[i]) {
+            internal_memory->frame_table[i] = true; // Marcar como ocupado
+            return i;
+        }
+    }
+    return -1; // No hay marcos libres
+}
+
+void liberar_marco(int frame_number) {
+    if(frame_number >= 0 && frame_number < internal_memory->total_pages) {
+        internal_memory->frame_table[frame_number] = false; // Marcar como libre
+    }
+}
+
+int calcular_direccion_fisica(int frame_number, int offset) {
+    return (frame_number * BLOCK_SIZE) + offset;
+}
