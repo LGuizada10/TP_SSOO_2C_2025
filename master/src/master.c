@@ -1,31 +1,63 @@
 #include "./master.h"
 
-int main(int argc, char* argv[]) {
-    inicializar_master(argv[1]);
-    log_info(log_master, "Iniciando Master");
-    fd_master = iniciar_servidor(PUERTO_ESCUCHA, log_master, "SERVIDOR MASTER!!");
-    manejar_conexiones_entrantes(); // Meter en hilo
-    
-    return 0; 
+int pid_query = 0;
+
+t_query* crear_estructura_query (char* path, int prioridad){
+    t_query* new_query = malloc(sizeof(t_query));
+    pthread_mutex_lock(&mutex_pid_query);
+    new_query->id = pid_query + 1;
+    pthread_mutex_unlock(&mutex_pid_query);
+    strcpy(new_query->path, path);
+    new_query->prioridad = prioridad;
+    log_info(log_master, "Nuevo Query Creado, PID: %d", new_query->id);
+    return new_query;
 }
 
-void inicializar_master(char* config){
-    log_master = iniciar_logger("master.log","master", LOG_LEVEL_INFO);
-	iniciar_config_master(config);
+void comunicacion_con_query_control(int* socket_qc){
+    bool key = true;
+    int socket_query_control = *(int*)socket_qc;
+    while (key) {
+        op_code cod_op_qc = recibir_operacion(socket_query_control);
+        log_info(log_master, "Codigo de operacion QUERY_CONTROL: %d",cod_op_qc);
+        switch (cod_op_qc) {
+//             Al momento de recibir una Query por parte de un Query Control, 
+// se le asignará un identificador único en todo el sistema, que será un valor autoincremental iniciado en 0. 
+// Una vez hecho esto, se la dejará en el estado READY, donde estará a la espera de ser enviada a un Worker en 
+// base al algoritmo de planificación elegido. Al momento de que se seleccione un Worker, la Query pasará del 
+// estado READY al estado EXEC, y se procederá a esperar los mensajes de lectura recibidos para ser reenviados al Query Control, 
+// o eventualmente el resultado final de la ejecución.
+// La cantidad de Workers conectados nos indicará el grado de multiprocesamiento del sistema. El proceso Master será el responsable 
+// de indicarle a cada Worker qué Query deberá ejecutar.
+        case PLANIFICAR_QUERY:
+            // 1) Recibir Query (Path y Prioridad) e inicializar estructuras
+            t_buffer* query_recibida = crear_buffer();
+            query_recibida = recibir_buffer(socket_query_control);
+            char* path_archivo_query = extraer_string_buffer(query_recibida);
+            int prioridad_query = extraer_int_buffer(query_recibida);
+            t_query* nueva_query = crear_estructura_query(path_archivo_query,prioridad_query);
+            // 2) Enviar a cola Ready.
+            pthread_mutex_lock(&mutex_cola_ready);
+            queue_push(cola_ready, nueva_query);
+            pthread_mutex_unlock(&mutex_cola_ready);
+        default:
+            log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_qc);
+            key = false;
+        }
+    }
 }
 
-void iniciar_config_master(char* ruta_config){
-
-    config_master = config_create(ruta_config);
-	if(config_master  == NULL){
-		printf("No se pudo encontrar la config\n");
-		exit(EXIT_FAILURE);
-	}
-    PUERTO_ESCUCHA = config_get_string_value(config_master,"PUERTO_ESCUCHA");
-	ALGORITMO_PLANIFICACION = config_get_string_value(config_master, "ALGORITMO_PLANIFICACION");
-    TIEMPO_AGING = config_get_int_value(config_master, "TIEMPO_AGING");
-    // LOG_LEVEL = config_get_string_value(config_master, "LOG_LEVEL");
-
+void comunicacion_con_worker(int* socket_w){
+    bool key = true;
+    int socket_worker = *(int*)socket_w;
+    while (key) {
+        op_code cod_op_w = recibir_operacion(socket_worker);
+        log_info(log_master, "Codigo de operacion WORKER: %d",cod_op_w);
+        switch (cod_op_w) {
+        default:
+            log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_w);
+            key = false;
+        }
+    }
 }
 
 void manejar_conexiones_entrantes() {
@@ -57,11 +89,17 @@ void manejar_conexiones_entrantes() {
                 log_info(log_master, "Mensaje recibido de QUERY: %s", mensaje_inicial_qc_recibido);
                 char* path_query = extraer_string_buffer(buffer_mensaje_inicial_qc);
                 int prioridad = extraer_int_buffer(buffer_mensaje_inicial_qc);
+                char* prioridad_str = string_itoa(prioridad);
+
                 free(buffer_mensaje_inicial_qc); // Ver si tira error.
                 //free(mensaje_inicial_qc_recibido);
                 // MENSAJE DE RESPUESTA
                 const char* prefijo = "Hola soy el servidor Master, te acepte el mensaje de ";
-                size_t len = strlen(prefijo) + strlen(mensaje_inicial_qc_recibido) + (path_query) + strlen(string_itoa(prioridad)) + 1; // +1 para '\0'
+                size_t len = strlen(prefijo) 
+                        + strlen(mensaje_inicial_qc_recibido) 
+                        + strlen(path_query) 
+                        + strlen(prioridad_str) 
+                        + 1;
                 char* mensaje_a_enviar = malloc(len);
                 if (mensaje_a_enviar == NULL) {
                     perror("malloc");
@@ -71,7 +109,8 @@ void manejar_conexiones_entrantes() {
                 strcat(mensaje_a_enviar, prefijo);
                 strcat(mensaje_a_enviar, mensaje_inicial_qc_recibido);
                 strcat(mensaje_a_enviar,path_query);
-                strcat(mensaje_a_enviar, string_itoa(prioridad));
+                strcat(mensaje_a_enviar, prioridad_str);
+
                 // ENVIAR RESPUESTA AL QUERY_CONTROL
                 buffer_mensaje_inicial_qc = crear_buffer();
                 cargar_string_al_buff(buffer_mensaje_inicial_qc,mensaje_a_enviar);
@@ -85,6 +124,7 @@ void manejar_conexiones_entrantes() {
                 pthread_t hilo_query_control;
                 pthread_create(&hilo_query_control, NULL, (void*)comunicacion_con_query_control, socket_cliente);
                 pthread_detach(hilo_query_control);
+                free(prioridad_str);
                 break;
             case HANDSHAKE_MASTER_WORKER: // 2
                 log_info(log_master, "Handshake de WORKER recibido.");
@@ -129,30 +169,49 @@ void manejar_conexiones_entrantes() {
     }
 }
 
-void comunicacion_con_query_control(int* socket_qc){
-    bool key = true;
-    int socket_query_control = *(int*)socket_qc;
-    while (key) {
-        op_code cod_op_qc = recibir_operacion(socket_query_control);
-        log_info(log_master, "Codigo de operacion QUERY_CONTROL: %d",cod_op_qc);
-        switch (cod_op_qc) {
-        default:
-            log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_qc);
-            key = false;
-        }
-    }
+
+
+/* INICIALIZACIÓN DE MASTER: ESTRUCTURAS, CONFIG, ETC. */
+
+void iniciar_colas(){
+    // inicializo colas
+    cola_ready = queue_create();
+    cola_exec = queue_create();
+    cola_exit = queue_create();
 }
 
-void comunicacion_con_worker(int* socket_w){
-    bool key = true;
-    int socket_worker = *(int*)socket_w;
-    while (key) {
-        op_code cod_op_w = recibir_operacion(socket_worker);
-        log_info(log_master, "Codigo de operacion WORKER: %d",cod_op_w);
-        switch (cod_op_w) {
-        default:
-            log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_w);
-            key = false;
-        }
-    }
+void iniciar_mutex(){
+    // inicializo mutex
+    pthread_mutex_init(&mutex_pid_query, NULL);
+    pthread_mutex_init(&mutex_cola_ready, NULL);
+    pthread_mutex_init(&mutex_cola_exec, NULL);
+    pthread_mutex_init(&mutex_cola_exit, NULL);
+}
+
+void iniciar_config_master(char* ruta_config){
+
+    config_master = config_create(ruta_config);
+	if(config_master  == NULL){
+		printf("No se pudo encontrar la config\n");
+		exit(EXIT_FAILURE);
+	}
+    PUERTO_ESCUCHA = config_get_string_value(config_master,"PUERTO_ESCUCHA");
+	ALGORITMO_PLANIFICACION = config_get_string_value(config_master, "ALGORITMO_PLANIFICACION");
+    TIEMPO_AGING = config_get_int_value(config_master, "TIEMPO_AGING");
+    // LOG_LEVEL = config_get_string_value(config_master, "LOG_LEVEL");
+}
+
+void inicializar_master(char* config){
+    log_master = iniciar_logger("master.log","master", LOG_LEVEL_INFO);
+	iniciar_config_master(config);
+    iniciar_mutex();
+    iniciar_colas();
+}
+
+int main(int argc, char* argv[]) {
+    inicializar_master(argv[1]);
+    log_info(log_master, "Iniciando Master");
+    fd_master = iniciar_servidor(PUERTO_ESCUCHA, log_master, "SERVIDOR MASTER!!");
+    manejar_conexiones_entrantes(); // Meter en hilo
+    return 0; 
 }
