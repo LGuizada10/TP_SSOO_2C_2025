@@ -20,6 +20,8 @@
 #include<semaphore.h>
 #include<errno.h>
 #include<math.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 typedef enum
 {

@@ -1,6 +1,7 @@
 #include "./storage.h"
 #include <fcntl.h>
 #include <sys/mman.h>
+
 #define SUPERBLOCK_FILE "superblock.config"
 #define BITMAP_FILE "bitmap.bin"
 #define HASH_INDEX_FILE "blocks_hash_index.config"
@@ -15,7 +16,7 @@ void iniciar_config_storage(char* ruta_config){
         exit(EXIT_FAILURE);
     }
     PUERTO_ESCUCHA = config_get_string_value(config_storage,"PUERTO_ESCUCHA");
-    FRESH_START = config_get_string_value(config_storage, "FRESH_START");
+    FRESH_START = config_get_string_value(config_storage, "FRESH_START");//en caso de true borro todo menos superblock. en base a el superbloque, reconstruis
     PUNTO_MONTAJE = config_get_string_value(config_storage, "PUNTO_MONTAJE");
     RETARDO_OPERACION = config_get_int_value(config_storage, "RETARDO_OPERACION");
     RETARDO_ACCESO_BLOQUE = config_get_int_value(config_storage, "RETARDO_ACCESO_BLOQUE");
@@ -70,7 +71,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             enviar_paquete(paquete_para_enviar_al_worker, *socket_del_worker);
             eliminar_paquete(paquete_para_enviar_al_worker);
             break;
-        case CREACION_FILE:
+        case CREACION_FILE: 
             t_buffer* buffer_creacion_file = recibir_buffer(*socket_del_worker);
             char* nombre_file = extraer_string_buffer(buffer_creacion_file);
             char* tag = extraer_string_buffer(buffer_creacion_file);
@@ -89,7 +90,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             eliminar_paquete(paquete_respuesta_creacion_file);
             
             break;
-        case TRUNCADO_ARCHIVO:
+        case TRUNCADO_ARCHIVO://solo modificar "int tam" y el metadata del tag
             break;
         case TAG_FILE:
             break;
@@ -160,32 +161,176 @@ void inicializar_superblock(char* ruta_superblock) {
         config_destroy(config_superblock);
         return;
     }
-
-
-    // PARA ESTE CASO NO EXISTE ENTONCES CREO UNO NUEVO
-    log_info(log_storage,"No existe %s, creando nuevo...\n", ruta_superblock);
-
-    FILE* archivo_S_block = fopen(ruta_superblock, "w");
-    if (archivo_S_block == NULL) {
-        fprintf(stderr, "No se pudo crear %s: %s\n", ruta_superblock, strerror(errno));
-        exit(EXIT_FAILURE);
-    }
-    FS_SIZE = 4096; // VARIABLE GLOBAL
-    BLOCK_SIZE = 128;// VARIABLE GLOBAL
-
-    fprintf(archivo_S_block, "FS_SIZE=%d\nBLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE); // escribo en el archivo los datos 
-    fclose(archivo_S_block);
-
-    log_info(log_storage,"Archivo %s creado con valores por defecto:\n  FS_SIZE=%d\n  BLOCK_SIZE=%d\n",ruta_superblock, FS_SIZE, BLOCK_SIZE);
 }
 
 
 void inicializar_bitmap(char* ruta_bitMap) {
-
-    return ;
+    FILE* archivo_bitmap = fopen(ruta_bitMap, "rb+");
+    
+    // Caso A: Inicialización desde cero (archivo no existe o se eliminó)
+    if (archivo_bitmap == NULL) {
+        log_info(log_storage, "Inicializando bitmap desde cero...");
+        
+        // Calcular cantidad de bloques
+        uint32_t cantidad_bloques = FS_SIZE / BLOCK_SIZE;
+        
+        // Calcular tamaño en bytes del bitarray
+        size_t tamanio_bytes = (cantidad_bloques + 7) / 8; // Redondeo hacia arriba
+        
+        // Crear buffer inicializado en ceros
+        uint8_t* buffer = calloc(tamanio_bytes, sizeof(uint8_t));
+        if (buffer == NULL) {
+            log_error(log_storage, "Error al asignar memoria para el bitmap");
+            return -1;
+        }
+        
+        // Crear la estructura bitarray
+        global_bitmap = bitarray_create_with_mode(buffer, tamanio_bytes, LSB_FIRST);
+        if (global_bitmap == NULL) {
+            log_error(log_storage, "Error al crear la estructura bitarray");
+            free(buffer);
+            return -1;
+        }
+        
+        // Marcar bloque 0 como ocupado (para el initial_file)
+        bitarray_set_bit(global_bitmap, 0);
+        log_info(log_storage, "Bloque 0 marcado como ocupado para initial_file");
+        
+        // Persistir el bitmap en disco
+        archivo_bitmap = fopen(ruta_bitMap, "wb");
+        if (archivo_bitmap == NULL) {
+            log_error(log_storage, "Error al crear el archivo bitmap.bin");
+            bitarray_destroy(global_bitmap);
+            return -1;
+        }
+        
+        size_t escritos = fwrite(buffer, sizeof(uint8_t), tamanio_bytes, archivo_bitmap);
+        if (escritos != tamanio_bytes) {
+            log_error(log_storage, "Error al escribir el bitmap en disco");
+            fclose(archivo_bitmap);
+            bitarray_destroy(global_bitmap);
+            return -1;
+        }
+        
+        fclose(archivo_bitmap);
+        log_info(log_storage, "Bitmap inicializado correctamente desde cero. Tamaño: %d bloques (%zu bytes)", 
+                 cantidad_bloques, tamanio_bytes);
+        
+    } 
+    // Caso B: Restauración de FS existente
+    else {
+        log_info(log_storage, "Cargando bitmap existente...");
+        
+        // Obtener tamaño del archivo
+        fseek(archivo_bitmap, 0, SEEK_END);
+        long file_size = ftell(archivo_bitmap);
+        rewind(archivo_bitmap);
+        
+        // Calcular cantidad de bloques esperada
+        uint32_t cantidad_bloques = FS_SIZE / BLOCK_SIZE;
+        size_t tamanio_esperado = (cantidad_bloques + 7) / 8;
+        
+        // Verificar consistencia del tamaño
+        if (file_size < tamanio_esperado) {
+            log_warning(log_storage, "El archivo bitmap.bin es más pequeño de lo esperado. Puede haber bloques no considerados.");
+        } else if (file_size > tamanio_esperado) {
+            log_warning(log_storage, "El archivo bitmap.bin es más grande de lo esperado. Se truncará a %zu bytes.", tamanio_esperado);
+        }
+        
+        // Leer el contenido del archivo
+        size_t tamanio_leer = (file_size < tamanio_esperado) ? file_size : tamanio_esperado;
+        uint8_t* buffer = malloc(tamanio_leer);
+        if (buffer == NULL) {
+            log_error(log_storage, "Error al asignar memoria para cargar el bitmap");
+            fclose(archivo_bitmap);
+            return -1;
+        }
+        
+        size_t leidos = fread(buffer, sizeof(uint8_t), tamanio_leer, archivo_bitmap);
+        if (leidos != tamanio_leer) {
+            log_error(log_storage, "Error al leer el archivo bitmap.bin");
+            free(buffer);
+            fclose(archivo_bitmap);
+            return -1;
+        }
+        
+        fclose(archivo_bitmap);
+        
+        // Si el archivo era más pequeño, completar con ceros
+        if (tamanio_leer < tamanio_esperado) {
+            buffer = realloc(buffer, tamanio_esperado);
+            if (buffer == NULL) {
+                log_error(log_storage, "Error al realocar memoria para el bitmap");
+                return -1;
+            }
+            memset(buffer + tamanio_leer, 0, tamanio_esperado - tamanio_leer);
+        }
+        
+        // Crear la estructura bitarray
+        global_bitmap = bitarray_create_with_mode(buffer, tamanio_esperado, LSB_FIRST);
+        if (global_bitmap == NULL) {
+            log_error(log_storage, "Error al crear la estructura bitarray");
+            free(buffer);
+            return -1;
+        }
+        
+        log_info(log_storage, "Bitmap cargado correctamente. Tamaño: %d bloques (%zu bytes)", 
+                 cantidad_bloques, tamanio_esperado);
+    }
+    
+    return 0;
 }
-    
-    
+
+
+
+void eliminar_contenido(char *path,  char *preservar) {
+    DIR *dir = opendir(path);
+    if (!dir) {
+        perror("opendir");
+        return;
+    }
+
+    struct dirent *entry;
+    char full_path[1024];
+
+    while ((entry = readdir(dir)) != NULL) {
+        // ignorar "." y ".."
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+
+        snprintf(full_path, sizeof(full_path), "%s/%s", path, entry->d_name);
+
+        // Si es el archivo que queremos preservar (superblock.config), saltar
+        if (preservar && strcmp(entry->d_name, preservar) == 0) {
+            continue;
+        }
+
+        struct stat st;
+        if (stat(full_path, &st) == -1) {
+            perror("stat");
+            continue;
+        }
+
+        if (S_ISDIR(st.st_mode)) {
+            // Eliminar contenido recursivamente
+            eliminar_contenido(full_path, NULL);
+            if (rmdir(full_path) == -1) {
+                perror("rmdir");
+            } else {
+                printf("Directorio eliminado: %s\n", full_path);
+            }
+        } else {
+            // Es archivo → eliminar
+            if (remove(full_path) == -1) {
+                perror("remove");
+            } else {
+                printf("Archivo eliminado: %s\n", full_path);
+            }
+        }
+    }
+
+    closedir(dir);
+}
+  
 void inicializar_el_fs ( ){
 
     log_info(log_storage, "Inicializando el FileSystem en %s...", PUNTO_MONTAJE);
@@ -193,29 +338,12 @@ void inicializar_el_fs ( ){
 
     // Crear directorio raíz 
     crear_directorio(PUNTO_MONTAJE);
-
+    
     // Si FRESH_START=TRUE → limpiar FS previo
     if (strcmp(FRESH_START, "TRUE") == 0) {
         log_info(log_storage,"FRESH_START=TRUE → se formateará el FS desde cero.\n");
-
-        char ruta[512];
-        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, SUPERBLOCK_FILE); 
-        unlink(ruta); // elimina un archivo (no sirve para directorios)
-        
-        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, BITMAP_FILE); 
-        unlink(ruta); // elimina un archivo (no sirve para directorios)
-        
-        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, HASH_INDEX_FILE); 
-        unlink(ruta); // elimina un archivo (no sirve para directorios)
-
-        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, DIR_BLOCKS); 
-        rmdir(ruta); // elimina un directorio vacío (solo funciona si está vacío).
-        
-        snprintf(ruta, sizeof(ruta), "%s/%s", PUNTO_MONTAJE, DIR_FILES); 
-        rmdir(ruta);// elimina un directorio vacío (solo funciona si está vacío).
-        //free(ruta);// libero el char
+        eliminar_contenido(PUNTO_MONTAJE, SUPERBLOCK_FILE);
     }
-
     char* ruta_superblock = construir_ruta(PUNTO_MONTAJE, SUPERBLOCK_FILE);
 
     inicializar_superblock(ruta_superblock);
@@ -254,8 +382,6 @@ void inicializar_el_fs ( ){
     log_info(log_storage, "FileSystem inicializado correctamente en %s", PUNTO_MONTAJE);
 
 }
-
-
 
 
 void funcion_para_create_file (char* nombre_file, char* tag){
@@ -337,9 +463,7 @@ int main(int argc, char* argv[]) {
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
     inicializar_el_fs ( );
-    //ej SACAR
-    funcion_para_create_file ("nombre_file_ej", "tag_ej");
-    //fin ej SACAR
+    
     creacion_de_hilos_para_escuchar_workers(fd_storage);
 
     
