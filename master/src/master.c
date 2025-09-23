@@ -2,6 +2,18 @@
 
 int pid_query = 0;
 
+
+t_worker* crear_estructura_worker(int id_worker){
+    t_worker* new_worker = malloc(sizeof(t_worker));
+    new_worker->id = id_worker;
+    new_worker->id_query = -1; // indica que está libre.
+    new_worker->socket_worker = NULL;
+    pthread_mutex_lock(lista_workers);
+    list_add(lista_workers,new_worker);
+    pthread_mutex_unlock(lista_workers);
+    return new_worker;
+}
+
 t_query* crear_estructura_query (char* path, int prioridad){
     t_query* new_query = malloc(sizeof(t_query));
     pthread_mutex_lock(&mutex_pid_query);
@@ -9,8 +21,17 @@ t_query* crear_estructura_query (char* path, int prioridad){
     pthread_mutex_unlock(&mutex_pid_query);
     strcpy(new_query->path, path);
     new_query->prioridad = prioridad;
+    new_query->estado = READY;
     log_info(log_master, "Nuevo Query Creado, PID: %d", new_query->id);
     return new_query;
+}
+
+void push_ready(t_query* query){
+    pthread_mutex_lock(&mutex_cola_ready);
+    queue_push(cola_ready, query);
+    pthread_mutex_unlock(&mutex_cola_ready);
+    // Iniciar un semaforo para comenzar a planificar la query
+    sem_post(&sem_query_ready);
 }
 
 void comunicacion_con_query_control(int* socket_qc){
@@ -34,11 +55,7 @@ void comunicacion_con_query_control(int* socket_qc){
             query_recibida = recibir_buffer(socket_query_control);
             char* path_archivo_query = extraer_string_buffer(query_recibida);
             int prioridad_query = extraer_int_buffer(query_recibida);
-            t_query* nueva_query = crear_estructura_query(path_archivo_query,prioridad_query);
-            // 2) Enviar a cola Ready.
-            pthread_mutex_lock(&mutex_cola_ready);
-            queue_push(cola_ready, nueva_query);
-            pthread_mutex_unlock(&mutex_cola_ready);
+            
         default:
             log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_qc);
             key = false;
@@ -53,6 +70,7 @@ void comunicacion_con_worker(int* socket_w){
         op_code cod_op_w = recibir_operacion(socket_worker);
         log_info(log_master, "Codigo de operacion WORKER: %d",cod_op_w);
         switch (cod_op_w) {
+        
         default:
             log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_w);
             key = false;
@@ -90,9 +108,13 @@ void manejar_conexiones_entrantes() {
                 char* path_query = extraer_string_buffer(buffer_mensaje_inicial_qc);
                 int prioridad = extraer_int_buffer(buffer_mensaje_inicial_qc);
                 char* prioridad_str = string_itoa(prioridad);
-
                 free(buffer_mensaje_inicial_qc); // Ver si tira error.
                 //free(mensaje_inicial_qc_recibido);
+                // 1) Iniciar estructura query
+                t_query* nueva_query = crear_estructura_query(path_query,prioridad);
+                // 2) Enviar a cola Ready.
+                push_ready(nueva_query);
+                ///////////////////////////////////////////////////////////////
                 // MENSAJE DE RESPUESTA
                 const char* prefijo = "Hola soy el servidor Master, te acepte el mensaje de ";
                 size_t len = strlen(prefijo) 
@@ -134,6 +156,8 @@ void manejar_conexiones_entrantes() {
                 log_info(log_master, "Mensaje recibido de WORKER: %d", id_recibido);
                 free(buffer_mensaje_inicial_w); // Ver si tira error.
                 // free(mensaje_inicial_w_recibido);
+                // INICIAR ESTRUCTURA WORKER E INGRESAR A LISTA
+                t_worker* nuevo_worker = crear_estructura_worker(id_recibido);
                 // MENSAJE DE RESPUESTA
                 buffer_mensaje_inicial_w = crear_buffer();
                 const char* prefijo_w = "Hola soy el servidor Master, te acepte el mensaje de ";
@@ -180,12 +204,23 @@ void iniciar_colas(){
     cola_exit = queue_create();
 }
 
+void iniciar_listas(){
+    lista_querys = list_create();
+    lista_workers = list_create();
+}
+
 void iniciar_mutex(){
     // inicializo mutex
     pthread_mutex_init(&mutex_pid_query, NULL);
     pthread_mutex_init(&mutex_cola_ready, NULL);
     pthread_mutex_init(&mutex_cola_exec, NULL);
     pthread_mutex_init(&mutex_cola_exit, NULL);
+    pthread_mutex_init(&mutex_lista_querys, NULL);
+    pthread_mutex_init(&mutex_lista_workers, NULL);
+}
+
+void iniciar_sem(){
+    sem_init(&sem_query_ready,0,0);
 }
 
 void iniciar_config_master(char* ruta_config){
@@ -206,12 +241,33 @@ void inicializar_master(char* config){
 	iniciar_config_master(config);
     iniciar_mutex();
     iniciar_colas();
+    iniciar_listas();
+    iniciar_sem();
+}
+
+void planificador_corto_plazo(){
+    while(1){
+        sem_wait(&sem_query_ready);
+        if(strcmp(ALGORITMO_PLANIFICACION,"FIFO") && !queue_is_empty(cola_ready)){
+            t_query* query_seleccionada = queue_pop(cola_ready);
+            log_info(log_master,"Llegó un query a ready! ID: %d",query_seleccionada->id);
+            free(query_seleccionada);
+        }
+        
+    }
 }
 
 int main(int argc, char* argv[]) {
     inicializar_master(argv[1]);
     log_info(log_master, "Iniciando Master");
     fd_master = iniciar_servidor(PUERTO_ESCUCHA, log_master, "SERVIDOR MASTER!!");
-    manejar_conexiones_entrantes(); // Meter en hilo
+    // manejar_conexiones_entrantes(); // Meter en hilo
+
+    pthread_t manejar_conexiones;
+    pthread_create(&manejar_conexiones, NULL, (void*)manejar_conexiones_entrantes, NULL);
+    pthread_detach(manejar_conexiones);
+    pthread_t hilo_pcp;
+    pthread_create(&hilo_pcp, NULL, (void*)planificador_corto_plazo, NULL);
+    pthread_join(hilo_pcp, NULL);
     return 0; 
 }
