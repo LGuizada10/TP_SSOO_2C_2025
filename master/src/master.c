@@ -34,6 +34,13 @@ void push_ready(t_query* query){
     sem_post(&sem_query_ready);
 }
 
+void push_exec(t_query* query){
+    pthread_mutex_lock(&mutex_cola_exec);
+    queue_push(cola_exec, query);
+    pthread_mutex_unlock(&mutex_cola_exec);
+    // sem_post(&sem_query_exec); sirve?
+}
+
 void comunicacion_con_query_control(int* socket_qc){
     bool key = true;
     int socket_query_control = *(int*)socket_qc;
@@ -250,7 +257,8 @@ void planificador_corto_plazo(){
         sem_wait(&sem_query_ready);
         if(strcmp(ALGORITMO_PLANIFICACION,"FIFO") && !queue_is_empty(cola_ready)){
             t_query* query_seleccionada = queue_pop(cola_ready);
-            log_info(log_master,"Llegó un query a ready! ID: %d",query_seleccionada->id);
+            push_exec(query_seleccionada);
+            log_info(log_master,"Se va a ejecutar una query! ID: %d",query_seleccionada->id);
             free(query_seleccionada);
         }
         
