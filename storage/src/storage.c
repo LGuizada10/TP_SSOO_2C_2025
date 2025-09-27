@@ -90,7 +90,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             eliminar_paquete(paquete_respuesta_creacion_file);
             
             break;
-        case TRUNCADO_ARCHIVO://solo modificar "int tam" y el metadata del tag
+        case TRUNCADO_ARCHIVO:
             break;
         case TAG_FILE:
             break;
@@ -156,7 +156,7 @@ void inicializar_superblock(char* ruta_superblock) {
 
         FS_SIZE = config_get_int_value(config_superblock, "FS_SIZE"); // VARIABLE GLOBAL
         BLOCK_SIZE = config_get_int_value(config_superblock, "BLOCK_SIZE");// VARIABLE GLOBAL
-
+        config_save(config_superblock);
         log_info(log_storage,"Valores leídos:\n  FS_SIZE=%d\n  BLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE);
         config_destroy(config_superblock);
         return;
@@ -353,7 +353,7 @@ void inicializar_el_fs ( ){
 
     inicializar_bitmap(path_bitmap_bin_file);
                 
-    // 5️⃣ Crear blocks_hash_index.config si no existe
+    // Crear blocks_hash_index.config si no existe
     path_blocks_hash_index_config_file = construir_ruta(PUNTO_MONTAJE, HASH_INDEX_FILE);
     if (access(path_blocks_hash_index_config_file, F_OK) == -1) {
         FILE* f = fopen(path_blocks_hash_index_config_file, "a");
@@ -363,7 +363,7 @@ void inicializar_el_fs ( ){
         log_info(log_storage, "Archivo %s ya existe.", path_blocks_hash_index_config_file);
     }
 
-    // 6️⃣ Crear directorios físicos y lógicos
+    // Crear directorios físicos y lógicos
     path_physical_blocks_dir = construir_ruta(PUNTO_MONTAJE, DIR_BLOCKS);
     crear_directorio(path_physical_blocks_dir);
     log_info(log_storage,"ruta del blocks: %s",path_physical_blocks_dir);
@@ -378,8 +378,6 @@ void inicializar_el_fs ( ){
 
     log_info(log_storage, "FileSystem inicializado correctamente en %s", PUNTO_MONTAJE);
 }
-// char *digest = crypto_md5("Hello World", 12); 
-// "b10a8db164e0754105b7a99be72e3fe5"
 
 void crear_bloque_inicial(){//creacion de bloques fisicos. ESTA MODELADO SOLO PARA EL BLOQUE 0 X AHORA
     char* block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
@@ -402,18 +400,34 @@ void crear_bloque_inicial(){//creacion de bloques fisicos. ESTA MODELADO SOLO PA
     fclose(archivo);
 
     // se abre el otro  archivo del hash
-    FILE* archivo_hash = fopen(path_blocks_hash_index_config_file, "a");
-    // se escribe el hash en el archivo block_hash_index 
-    fwrite(hash, sizeof(char), 32, archivo_hash);
-    fwrite("\n", sizeof(char), 1, archivo_hash);
-    fclose(archivo_hash);
+    t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+    config_set_value(hash_config, "block0000" ,hash);
+    config_save(hash_config); 
+    config_destroy(hash_config);
     free(hash);
-    char * ruta_logical_block = construir_ruta("initial_file/BASE/logical_blocks","block0000.dat");
+    free(contenido);
+
+    char* ruta_file_init_ = buscar_directorio(path_files_dir,"initial_file","BASE");
+    char* ruta_bloques_file_init = construir_ruta(ruta_file_init_, "logical_blocks");
+    char * ruta_logical_block = construir_ruta(ruta_bloques_file_init, "block0000.dat");
     log_info(log_storage, "Ruta del enlace simbolico: %s", ruta_logical_block);
-    //NO SE CREA EL LINK EN LA RUTAAA LPM
     link(block0, ruta_logical_block);
+
+    char* ruta_meta = construir_ruta(ruta_file_init_, "metadata.config");
+    char* tamanio_del_metadata = malloc(10);
+    tamanio_del_metadata= string_itoa(BLOCK_SIZE);
+    t_config* metadata_config = config_create(ruta_meta);
+    config_set_value(metadata_config, "TAMANIO", tamanio_del_metadata);
+    config_set_value(metadata_config, "ESTADO", "COMMITED");
+    config_set_value(metadata_config, "BLOQUES", "[0]");
+    config_save(metadata_config);
+
     free(block0);
     free(ruta_logical_block);
+    free(ruta_file_init_);
+    free(ruta_bloques_file_init);
+    free(ruta_meta);
+    free(tamanio_del_metadata);
 }
 void funcion_para_create_file (char* nombre_file, char* tag){
     log_info(log_storage, "nombre del archivo %s ", nombre_file);
@@ -505,3 +519,49 @@ int main(int argc, char* argv[]) {
     return 0;
 }
 
+char* buscar_directorio(char* base_path, char* padre, char* objetivo) {
+    DIR* dir;
+    struct dirent* entry;
+    char ruta[PATH_MAX];
+
+    // Construir la ruta del "padre" dentro del punto de montaje
+    snprintf(ruta, sizeof(ruta), "%s/%s", base_path, padre);
+
+    dir = opendir(ruta);
+    if (!dir) {
+        fprintf(stderr, "No se pudo abrir %s: %s\n", ruta, strerror(errno));
+        return NULL;
+    }
+
+    // Recorremos lo que esta dentro del directorio padre
+    while ((entry = readdir(dir)) != NULL) {
+        // Ignorar "." y ".."
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+
+        char subruta[PATH_MAX];
+        snprintf(subruta, sizeof(subruta), "%s/%s", ruta, entry->d_name);
+
+        struct stat st;
+        if (stat(subruta, &st) == -1)
+            continue;
+
+        if (S_ISDIR(st.st_mode)) {
+            // Si encontramos el directorio objetivo --> devolver ruta completa
+            if (strcmp(entry->d_name, objetivo) == 0) {
+                closedir(dir);
+                return strdup(subruta);
+            }
+
+            // Buscar recursivamente dentro
+            char* encontrado = buscar_directorio(subruta, "", objetivo);
+            if (encontrado) {
+                closedir(dir);
+                return encontrado;
+            }
+        }
+    }
+
+    closedir(dir);
+    return NULL;
+}

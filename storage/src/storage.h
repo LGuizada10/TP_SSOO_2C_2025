@@ -16,7 +16,7 @@ int LOG_LEVEL;
 void se_conecta_un_worker_al_storage(int* socket_del_worker);
 void funcion_para_create_file (char* nombre_file, char* tag);
 void crear_bloque_inicial();
-
+char* buscar_directorio(char* punto_montaje, char* directorio_padre, char* directorio_hijo);
 // ESTRUCTURAS ADMINISTRATIVAS
 typedef enum {
     WORK_IN_PROGRESS,
