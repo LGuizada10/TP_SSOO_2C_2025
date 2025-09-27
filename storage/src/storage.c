@@ -176,7 +176,7 @@ void inicializar_bitmap(char* ruta_bitMap) {
         
         // Calcular tamaño en bytes del bitarray
         size_t tamanio_bytes = (cantidad_bloques + 7) / 8; // Redondeo hacia arriba
-        
+        log_info(log_storage,"tamanio en bytes del bitarray : %d", tamanio_bytes);
         // Crear buffer inicializado en ceros
         uint8_t* buffer = calloc(tamanio_bytes, sizeof(uint8_t));
         if (buffer == NULL) {
@@ -344,46 +344,77 @@ void inicializar_el_fs ( ){
         log_info(log_storage,"FRESH_START=TRUE → se formateará el FS desde cero.\n");
         eliminar_contenido(PUNTO_MONTAJE, SUPERBLOCK_FILE);
     }
-    char* ruta_superblock = construir_ruta(PUNTO_MONTAJE, SUPERBLOCK_FILE);
+    path_superblock_config_file = construir_ruta(PUNTO_MONTAJE, SUPERBLOCK_FILE);
 
-    inicializar_superblock(ruta_superblock);
+    inicializar_superblock(path_superblock_config_file);
 
-    int cantidad_bloques = FS_SIZE / BLOCK_SIZE;
-    char* ruta_bitMap = construir_ruta(PUNTO_MONTAJE, BITMAP_FILE);
+    
+    path_bitmap_bin_file = construir_ruta(PUNTO_MONTAJE, BITMAP_FILE);
 
-    inicializar_bitmap(ruta_bitMap);
+    inicializar_bitmap(path_bitmap_bin_file);
                 
     // 5️⃣ Crear blocks_hash_index.config si no existe
-    char* ruta_hash = construir_ruta(PUNTO_MONTAJE, HASH_INDEX_FILE);
-    if (access(ruta_hash, F_OK) == -1) {
-        FILE* f = fopen(ruta_hash, "w");
-        if (!f) {
-            fprintf(stderr, "No se pudo crear %s: %s\n", ruta_hash, strerror(errno));
-            free(ruta_hash);
-            exit(EXIT_FAILURE);
-        }
+    path_blocks_hash_index_config_file = construir_ruta(PUNTO_MONTAJE, HASH_INDEX_FILE);
+    if (access(path_blocks_hash_index_config_file, F_OK) == -1) {
+        FILE* f = fopen(path_blocks_hash_index_config_file, "a");
         fclose(f);
-        log_info(log_storage, "Archivo %s creado.", ruta_hash);
+        log_info(log_storage, "Archivo %s creado.", path_blocks_hash_index_config_file);
     } else {
-        log_info(log_storage, "Archivo %s ya existe.", ruta_hash);
+        log_info(log_storage, "Archivo %s ya existe.", path_blocks_hash_index_config_file);
     }
-    free(ruta_hash);
 
     // 6️⃣ Crear directorios físicos y lógicos
-    char* ruta_blocks = construir_ruta(PUNTO_MONTAJE, DIR_BLOCKS);
-    crear_directorio(ruta_blocks);
-    log_info(log_storage,"ruta del blocks: %s",ruta_blocks);
-    free(ruta_blocks);
+    path_physical_blocks_dir = construir_ruta(PUNTO_MONTAJE, DIR_BLOCKS);
+    crear_directorio(path_physical_blocks_dir);
+    log_info(log_storage,"ruta del blocks: %s",path_physical_blocks_dir);
+    
 
     path_files_dir = construir_ruta(PUNTO_MONTAJE, DIR_FILES);
     log_info(log_storage,"ruta de path_files_dir: %s",path_files_dir);
     crear_directorio(path_files_dir);
+    
+    funcion_para_create_file ("initial_file", "BASE");
+    crear_bloque_inicial();
 
     log_info(log_storage, "FileSystem inicializado correctamente en %s", PUNTO_MONTAJE);
-
 }
+// char *digest = crypto_md5("Hello World", 12); 
+// "b10a8db164e0754105b7a99be72e3fe5"
 
+void crear_bloque_inicial(){//creacion de bloques fisicos. ESTA MODELADO SOLO PARA EL BLOQUE 0 X AHORA
+    char* block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
+    FILE* archivo = fopen(block0, "w+");
+    log_info(log_storage, "Archivo %s creado.", block0);
+    char cero = '0';
+    for(int i=0;i<BLOCK_SIZE;i++){
+        fwrite(&cero, sizeof(char), 1, archivo);
+    
+    }
+    // se lee el archivo block0000.dat
+    char* contenido = malloc(BLOCK_SIZE + 1);
+    memset(contenido, 0, BLOCK_SIZE + 1); // Inicializa la memoria con ceros
+    fread(contenido, sizeof(char), BLOCK_SIZE, archivo);
 
+    log_info(log_storage, "Contenido del bloque 0 antes del hash: %s", contenido);
+    // se hashea todo el contenido del archivo
+    char* hash = crypto_md5(contenido, BLOCK_SIZE);
+    log_info(log_storage, "HASH : %s", hash);
+    fclose(archivo);
+
+    // se abre el otro  archivo del hash
+    FILE* archivo_hash = fopen(path_blocks_hash_index_config_file, "a");
+    // se escribe el hash en el archivo block_hash_index 
+    fwrite(hash, sizeof(char), 32, archivo_hash);
+    fwrite("\n", sizeof(char), 1, archivo_hash);
+    fclose(archivo_hash);
+    free(hash);
+    char * ruta_logical_block = construir_ruta("initial_file/BASE/logical_blocks","block0000.dat");
+    log_info(log_storage, "Ruta del enlace simbolico: %s", ruta_logical_block);
+    //NO SE CREA EL LINK EN LA RUTAAA LPM
+    link(block0, ruta_logical_block);
+    free(block0);
+    free(ruta_logical_block);
+}
 void funcion_para_create_file (char* nombre_file, char* tag){
     log_info(log_storage, "nombre del archivo %s ", nombre_file);
     log_info(log_storage, "direccion raiz del archivo %s ", path_files_dir);
@@ -409,7 +440,7 @@ void funcion_para_create_file (char* nombre_file, char* tag){
     string_append(&ruta_metadata, ruta_tag);
     string_append(&ruta_metadata, "/metadata.config");
 
-    FILE* archivo_metadata = fopen(ruta_metadata, "w");
+    FILE* archivo_metadata = fopen(ruta_metadata, "a");
     t_config* metadata_config = config_create(ruta_metadata);
     config_set_value(metadata_config, "TAMANIO", "0");
     config_set_value(metadata_config, "ESTADO", "WORK_IN_PROGRESS");

@@ -1,6 +1,8 @@
 #ifndef STORAGE_H
 #define STORAGE_H
 #include "../../utils/src/utils/utils.h"
+#include <commons/crypto.h>
+
 t_log* log_storage;
 t_config* config_storage;
 
@@ -13,6 +15,7 @@ int RETARDO_ACCESO_BLOQUE;
 int LOG_LEVEL;
 void se_conecta_un_worker_al_storage(int* socket_del_worker);
 void funcion_para_create_file (char* nombre_file, char* tag);
+void crear_bloque_inicial();
 
 // ESTRUCTURAS ADMINISTRATIVAS
 typedef enum {
