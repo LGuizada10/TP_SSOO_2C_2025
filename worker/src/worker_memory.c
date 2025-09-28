@@ -129,13 +129,17 @@ void algoritmo_lru_actualizar(t_page* page) {
 
 t_page* algoritmo_lru_seleccionar_victima() {
     t_page* victima = NULL;
-    time_t oldest_time = time(NULL);
+    time_t oldest_time = 0;
+    bool first_page = true;
     
     for(int i = 0; i < list_size(internal_memory->physical_pages); i++) {
         t_page* page = list_get(internal_memory->physical_pages, i);
-        if(page->present && page->last_access < oldest_time) {
-            oldest_time = page->last_access;
-            victima = page;
+        if(page->present) {
+            if(first_page || page->last_access < oldest_time) {
+                oldest_time = page->last_access;
+                victima = page;
+                first_page = false;
+            }
         }
     }
     
@@ -358,14 +362,17 @@ t_file_tag crear_file_tag(char* file_name, char* tag) {
 }
 
 int calcular_numero_pagina(int address) {
+    if (address < 0) return -1;
     return address / BLOCK_SIZE;
 }
 
 int calcular_offset_pagina(int address) {
+    if (address < 0) return -1;
     return address % BLOCK_SIZE;
 }
 
 void liberar_instruccion(t_instruction* instruccion) {
+    if (!instruccion) return;
     if(instruccion->file_name) free(instruccion->file_name);
     if(instruccion->tag) free(instruccion->tag);
     if(instruccion->content) free(instruccion->content);
@@ -405,5 +412,6 @@ void liberar_marco(int frame_number) {
 }
 
 int calcular_direccion_fisica(int frame_number, int offset) {
+    if (frame_number < 0 || offset < 0) return -1;
     return (frame_number * BLOCK_SIZE) + offset;
 }

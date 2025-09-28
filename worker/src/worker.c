@@ -212,7 +212,7 @@ void procesar_query(int query_id, char* query_path) {
 }
 
 t_instruction* parsear_instruccion(char* linea) {
-    t_instruction* instruccion = malloc(sizeof(t_instruinstruccionction));
+    t_instruction* instruccion = malloc(sizeof(t_instruction));
     memset(instruccion, 0, sizeof(t_instruction));
     
     char* token = strtok(linea, " ");
@@ -271,7 +271,7 @@ t_instruction* parsear_instruccion(char* linea) {
         char* dest_colon = strchr(dest_file_tag, ':');
         *src_colon = '\0';
         *dest_colon = '\0';
-        instruccion->file_name = sinstrucciontrdup(src_file_tag);
+        instruccion->file_name = strdup(src_file_tag);
         instruccion->tag = strdup(src_colon + 1);
         instruccion->dest_file_name = strdup(dest_file_tag);
         instruccion->dest_tag = strdup(dest_colon + 1);
