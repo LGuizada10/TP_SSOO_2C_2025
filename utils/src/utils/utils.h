@@ -22,10 +22,13 @@
 #include<math.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <signal.h>
 
 typedef enum
 {
     // MASTER - QUERY CONTROL
+    QC_MSG_READ,
+    QC_MSG_FIN,
     PLANIFICAR_QUERY,
     HANDSHAKE_MASTER_QUERY_CONTROL,
     // MASTER - WORKER

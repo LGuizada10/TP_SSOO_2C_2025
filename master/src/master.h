@@ -1,6 +1,6 @@
 #ifndef MASTER_H
 #define MASTER_H
-#include "./master_gestor.h"
+#include "../../utils/src/utils/utils.h"
 
 typedef enum{
     READY,
