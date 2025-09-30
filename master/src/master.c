@@ -56,12 +56,7 @@ void comunicacion_con_query_control(int* socket_qc){
 // o eventualmente el resultado final de la ejecución.
 // La cantidad de Workers conectados nos indicará el grado de multiprocesamiento del sistema. El proceso Master será el responsable 
 // de indicarle a cada Worker qué Query deberá ejecutar.
-        case PLANIFICAR_QUERY:
-            // 1) Recibir Query (Path y Prioridad) e inicializar estructuras
-            t_buffer* query_recibida = crear_buffer();
-            query_recibida = recibir_buffer(socket_query_control);
-            char* path_archivo_query = extraer_string_buffer(query_recibida);
-            int prioridad_query = extraer_int_buffer(query_recibida);
+        
             
         default:
             log_warning(log_master,"Operacion desconocida. Numero de operación recibida: %d", cod_op_qc);

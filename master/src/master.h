@@ -8,46 +8,55 @@ typedef enum{
     EXIT
 } t_estado;
 
-typedef struct{
+typedef enum { READY, EXEC, EXIT } t_estado;
+
+typedef struct {
     int id;
-    int* socket_query;
-    char* path;
+    char path[PATH_MAX];     
     int prioridad;
     t_estado estado;
+    int socket_qc;           // para reenviar lecturas/fin
+    int pc;                  // por si el worker devuelve PC al desalojar (futuro)
 } t_query;
 
-typedef struct{
+typedef struct {
     int id;
-    int* socket_worker;
-    int id_query; // si es -1 no tiene ninguna asignada.
+    int socket_worker;
+    int id_query;            // -1 si libre
+    bool libre;
 } t_worker;
 
 t_log* log_master;
 t_config* config_master;
-int fd_master;
-char* PUERTO_ESCUCHA;
-char* ALGORITMO_PLANIFICACION;
-int TIEMPO_AGING;
-// void inicializar_master(char* config);
-// void iniciar_config_master(char* ruta_config);
-// void manejar_conexiones_entrantes();
-// void comunicacion_con_query_control(int* socket_qc);
-// void comunicacion_con_worker(int* socket_w);
 
+// Colas
 t_queue* cola_ready;
 t_queue* cola_exec;
 t_queue* cola_exit;
 
-t_list* lista_querys;
+// Workers
 t_list* lista_workers;
+t_queue* cola_workers_libres;
 
-pthread_mutex_t mutex_lista_querys;
-pthread_mutex_t mutex_lista_workers;
+// Mutex
 pthread_mutex_t mutex_pid_query;
 pthread_mutex_t mutex_cola_ready;
 pthread_mutex_t mutex_cola_exec;
 pthread_mutex_t mutex_cola_exit;
+pthread_mutex_t mutex_lista_workers;
+pthread_mutex_t mutex_workers_libres;
+pthread_mutex_t mutex_lista_querys;
 
+// Semáforos
 sem_t sem_query_ready;
+sem_t sem_worker_disponible;
+
+// Config
+char* ALGORITMO_PLANIFICACION;
+int TIEMPO_AGING;
+int PUERTO_ESCUCHA;
+
+// Otros
+int pid_query = 0;
 
 #endif
