@@ -8,7 +8,6 @@ typedef enum{
     EXIT
 } t_estado;
 
-typedef enum { READY, EXEC, EXIT } t_estado;
 
 typedef struct {
     int id;
@@ -35,6 +34,7 @@ t_queue* cola_exec;
 t_queue* cola_exit;
 
 // Workers
+t_list* lista_querys;
 t_list* lista_workers;
 t_queue* cola_workers_libres;
 
@@ -57,6 +57,5 @@ int TIEMPO_AGING;
 int PUERTO_ESCUCHA;
 
 // Otros
-int pid_query = 0;
 
 #endif
