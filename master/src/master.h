@@ -54,8 +54,13 @@ sem_t sem_worker_disponible;
 // Config
 char* ALGORITMO_PLANIFICACION;
 int TIEMPO_AGING;
-int PUERTO_ESCUCHA;
+char* PUERTO_ESCUCHA;
 
 // Otros
-
+   static void planificador_corto_plazo(void);
+   static void asignar_query_a_worker(t_query* q, t_worker* w);
+   static t_worker* pop_worker_libre(void);
+   static void manejar_conexiones_entrantes(void);
+   static void comunicacion_con_query_control(int* socket_qc);
+   static void comunicacion_con_worker(int* socket_w);
 #endif
