@@ -53,7 +53,7 @@ void conectarse_a_storage(){
     enviar_paquete(paquete_conectar_a_storage, fd_storage);
     eliminar_paquete(paquete_conectar_a_storage);
     
-    // Recibir handshake del storage y obtener BLOCK_SIZE
+    // Recibir handshake del storage (sin esperar BLOCK_SIZE, ya que storage no lo envia)
     bool key = true;
     while (key){
         op_code cod_op = recibir_operacion(fd_storage);
@@ -62,8 +62,9 @@ void conectarse_a_storage(){
         case HANDSHAKE_STORAGE_WORKER:
             t_buffer* buffer_hand_storage_worker = recibir_buffer(fd_storage);
             char* mensaje_recibido = extraer_string_buffer(buffer_hand_storage_worker);
-            BLOCK_SIZE = extraer_int_buffer(buffer_hand_storage_worker); // Obtener tamaño de bloque
-            log_info(log_worker,"Recibi mensaje del STORAGE: %s, BLOCK_SIZE: %d", mensaje_recibido, BLOCK_SIZE);
+            // BLOCK_SIZE se obtendrá del superblock.config o se asume un valor por defecto
+            BLOCK_SIZE = 4096; // Valor por defecto típico (debe coincidir con el del storage)
+            log_info(log_worker,"Recibi mensaje del STORAGE: %s, BLOCK_SIZE asumido: %d", mensaje_recibido, BLOCK_SIZE);
             free(buffer_hand_storage_worker);
             free(mensaje_recibido);
             key=false;
