@@ -321,8 +321,39 @@ void inicializar_superblock(char* ruta_superblock) {
         config_save(config_superblock);
         log_info(log_storage,"Valores leídos:\n  FS_SIZE=%d\n  BLOCK_SIZE=%d\n", FS_SIZE, BLOCK_SIZE);
         config_destroy(config_superblock);
-        return;
-    }
+            // Calcular cantidad de bloques físicos
+        int cantidad_bloques = FS_SIZE / BLOCK_SIZE;
+        log_info(log_storage, "Cantidad de bloques físicos a crear: %d", cantidad_bloques);
+
+            // Crear los bloques físicos
+        char* nombre_bloque = string_new();
+        for (int i = 0; i < cantidad_bloques; i++) {
+
+            sprintf(nombre_bloque, "block%04d.dat", i);  // el %04d pone 4 ceros con el i, para la primera iteracion seria 0000, la prox 0001,etc
+            char* ruta_bloque = construir_ruta(path_physical_blocks_dir, nombre_bloque);
+ 
+            // Si el bloque no existe, crearlo
+            if (access(ruta_bloque, F_OK) == -1) {
+                FILE* bloque = fopen(ruta_bloque, "a+");
+                if (bloque == NULL) {
+                    log_error(log_storage, "No se pudo crear el bloque %s", ruta_bloque);
+                    free(ruta_bloque);
+                    continue;
+                }
+
+                fclose(bloque);
+                log_info(log_storage, "Bloque creado: %s", ruta_bloque);
+            } else {
+                log_info(log_storage, "El bloque %s ya existe, se omite creación.", ruta_bloque);
+            }
+
+            free(ruta_bloque);
+        }
+        free(nombre_bloque);
+
+        log_info(log_storage, "Inicialización de bloques físicos completada correctamente.");
+            return;
+        }
 }
 
 
@@ -547,7 +578,7 @@ void crear_bloque_inicial() {
 
     if (archivo == NULL) {
         // El archivo no existe → se crea
-        archivo = fopen(block0, "w+");
+        archivo = fopen(block0, "a+");
         if (archivo == NULL) {
             log_error(log_storage, "No se pudo crear el archivo %s", block0);
             free(block0);
@@ -556,7 +587,7 @@ void crear_bloque_inicial() {
 
         log_info(log_storage, "Archivo %s creado.", block0);
 
-        char cero = '0';
+        char cero = '0';// NOSE SI EL BLOQUE FISICO DEBERÁ CREAR 
         for (int i = 0; i < BLOCK_SIZE; i++) {
             fwrite(&cero, sizeof(char), 1, archivo);
         }
@@ -588,7 +619,7 @@ void crear_bloque_inicial() {
     // --- Crear enlace simbólico si no existe ---
     char* ruta_file_init_ = buscar_directorio(path_files_dir, "initial_file", "BASE");
     char* ruta_bloques_file_init = construir_ruta(ruta_file_init_, "logical_blocks");
-    char* ruta_logical_block = construir_ruta(ruta_bloques_file_init, "block0000.dat");
+    char* ruta_logical_block = construir_ruta(ruta_bloques_file_init, "0000.dat");
 
     if (access(ruta_logical_block, F_OK) != 0) {
         // Si no existe el enlace simbólico, lo crea
@@ -734,8 +765,10 @@ int main(int argc, char* argv[]) {
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
     inicializar_el_fs ( );
-    
-    creacion_de_hilos_para_escuchar_workers(fd_storage);
+    funcion_para_create_file ("arch1", "tag_1_0_0"); 
+    funcion_para_create_file ("arch2", "tag_2_0_0"); 
+    //duplicar_tag(src_file,src_tag,dest_file,dest_tag);
+    //creacion_de_hilos_para_escuchar_workers(fd_storage);
 
     
     pthread_mutex_destroy(&mutex_global_bitmap);
@@ -813,6 +846,10 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
     // Verificar si el tag destino ya existe dentro del archivo destino
     if (stat(path_tag_destino, &st) == 0) {
         log_info(log_storage, " El tag destino '%s' ya existe dentro del archivo '%s'.", tag_destino, nombre_archivo_destino);
+        free(path_archivo_origen);
+        free(path_tag_origen);
+        free(path_archivo_destino);
+        free(path_tag_destino);
         return false;
 
     }
@@ -833,6 +870,13 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
         if (!dst) log_info(log_storage, " No se pudo crear metadata destino: %s", path_metadata_destino);
         if (src) fclose(src);
         if (dst) fclose(dst);
+        free(path_archivo_origen);
+        free(path_tag_origen);
+        free(path_archivo_destino);
+        free(path_tag_destino);
+        free(path_logical_destino);
+        free(path_metadata_origen);
+        free(path_metadata_destino);
 
     }
 
@@ -866,46 +910,43 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
 
     char* num_bloque = string_new();
     for (int i = 0; i < list_size(lista_bloques); i++) {
-        
-        num_bloque = list_get(lista_bloques, i); // "14", "4", etc.
+        char* num_bloque = list_get(lista_bloques, i); // "14", "4", etc.
 
+        // Ruta del bloque físico original
         char* bloque_fisico = string_new();
         string_append(&bloque_fisico, path_physical_blocks_dir);
         string_append(&bloque_fisico, "/block");
-        
+
         char num_str[10];
         sprintf(num_str, "%04d", atoi(num_bloque));
         string_append(&bloque_fisico, num_str);
         string_append(&bloque_fisico, ".dat");
-        log_info(log_storage,"[INDICE %d] Bloque fisico a linkear: %s",i,bloque_fisico);
-    
-        // Ruta del bloque lógico en el tag destino
-        char* bloque_logico_dest = string_new();
-        string_append(&bloque_logico_dest, path_logical_destino);
-        string_append(&bloque_logico_dest, "/block");
-        string_append(&bloque_logico_dest, num_str);
-        string_append(&bloque_logico_dest, ".dat");
-    
+
+        log_info(log_storage, "[INDICE %d] Bloque físico a linkear: %s", i, bloque_fisico);
+
+        // Nombre lógico nuevo (secuencial)
+        char bloque_logico_dest[512];
+        sprintf(bloque_logico_dest, "%s/%06d.dat", path_logical_destino, i);
+
         // Crear hard link
         if (link(bloque_fisico, bloque_logico_dest) == -1) {
             log_info(log_storage, "Error al crear hard link de %s --> %s (%s)",
                      bloque_fisico, bloque_logico_dest, strerror(errno));
         } else {
-            log_info(log_storage, " Hard link creado: %s --> %s", bloque_logico_dest, bloque_fisico);
+            log_info(log_storage, "Hard link creado: %s --> %s", bloque_logico_dest, bloque_fisico);
         }
 
         free(bloque_fisico);
-        free(bloque_logico_dest);
     }
     free(num_bloque);
-// ---------------- LIBERAR LISTA DE BLOQUES
+    // ---------------- LIBERAR LISTA DE BLOQUES
 
-for (int i = 0; i < list_size(lista_bloques); i++) {
-    free(list_get(lista_bloques, i));
-}
-list_destroy(lista_bloques);
+    for (int i = 0; i < list_size(lista_bloques); i++) {
+        free(list_get(lista_bloques, i));
+    }
+    list_destroy(lista_bloques);
 
-// -----------------------------------------
+    // -----------------------------------------
 
     log_info(log_storage, " Tag '%s' duplicado exitosamente como '%s' dentro de '%s'",  tag_origen, tag_destino, nombre_archivo_destino);
     
@@ -929,4 +970,120 @@ void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion)
     enviar_paquete(paquete_para_enviar_al_worker, *socket_worker);
     eliminar_paquete(paquete_para_enviar_al_worker);
     free(buffer_enviar_ejemplo_al_worker);
+}
+
+void prueba_bloque(char* ruta_del_FILE, char* nombre_tag) {
+    // --- Construir rutas base ---
+    char* ruta_file_arch = buscar_directorio(path_files_dir, ruta_del_FILE, nombre_tag);
+    char* ruta_bloques_file_init = construir_ruta(ruta_file_arch, "logical_blocks");
+
+    // --- Crear directorio logical_blocks si no existe ---
+    mkdir(ruta_bloques_file_init, 0777);
+
+    // --- Contar bloques existentes ---
+    int contador_bloques = 0;
+    DIR* dir = opendir(ruta_bloques_file_init);
+    if (dir != NULL) {
+        struct dirent* entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (strncmp(entry->d_name, "block", 5) == 0 && strstr(entry->d_name, ".dat")) {
+                contador_bloques++;
+            }
+        }
+        closedir(dir);
+    }
+
+    // --- Generar nombre del nuevo bloque lógico ---
+    char nuevo_bloque_nombre[64];
+    sprintf(nuevo_bloque_nombre, "block%04d.dat", contador_bloques);
+
+    char* ruta_nuevo_bloque = construir_ruta(ruta_bloques_file_init, nuevo_bloque_nombre);
+    log_info(log_storage, "Se generará nuevo bloque lógico: %s", ruta_nuevo_bloque);
+
+    // --- Crear bloque físico si no existe (en physical_blocks) ---
+    char* bloque_fisico = construir_ruta(path_physical_blocks_dir, nuevo_bloque_nombre);
+    FILE* archivo = fopen(bloque_fisico, "r+");
+    if (archivo == NULL) {
+        archivo = fopen(bloque_fisico, "w+");
+        if (archivo == NULL) {
+            log_error(log_storage, "No se pudo crear el archivo físico %s", bloque_fisico);
+            free(bloque_fisico);
+            free(ruta_file_arch);
+            free(ruta_bloques_file_init);
+            free(ruta_nuevo_bloque);
+            return;
+        }
+
+        log_info(log_storage, "Archivo físico creado: %s", bloque_fisico);
+        char cero = '0';
+        for (int i = 0; i < BLOCK_SIZE; i++) {
+            fwrite(&cero, sizeof(char), 1, archivo);
+        }
+        fflush(archivo);
+        fseek(archivo, 0, SEEK_SET);
+    } else {
+        log_info(log_storage, "Archivo físico %s ya existe.", bloque_fisico);
+    }
+
+    // --- Leer contenido ---
+    char* contenido = malloc(BLOCK_SIZE + 1);
+    memset(contenido, 0, BLOCK_SIZE + 1);
+    fread(contenido, sizeof(char), BLOCK_SIZE, archivo);
+    fclose(archivo);
+
+    log_info(log_storage, "Contenido del bloque antes del hash: %s", contenido);
+
+    // --- Calcular hash ---
+    char* hash = crypto_md5(contenido, BLOCK_SIZE);
+    log_info(log_storage, "HASH : %s", hash);
+
+    // --- Actualizar índice de hashes ---
+    t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+    config_set_value(hash_config, nuevo_bloque_nombre, hash);
+    config_save(hash_config);
+    config_destroy(hash_config);
+
+    // --- Crear hard link en logical_blocks ---
+    if (link(bloque_fisico, ruta_nuevo_bloque) == -1) {
+        log_error(log_storage, "Error al crear enlace: %s -> %s (%s)",
+                  ruta_nuevo_bloque, bloque_fisico, strerror(errno));
+    } else {
+        log_info(log_storage, "Enlace lógico creado: %s → %s", ruta_nuevo_bloque, bloque_fisico);
+    }
+
+    // --- Actualizar metadata del FILE ---
+    char* ruta_meta = construir_ruta(ruta_file_arch, "metadata.config");
+    t_config* metadata_config = config_create(ruta_meta);
+
+    char* tamanio_del_metadata = string_itoa(BLOCK_SIZE);
+    char* bloques_actuales = config_get_string_value(metadata_config, "BLOQUES");
+
+    // Crear nuevo string de bloques con el nuevo índice agregado
+    char* nuevo_bloques = string_new();
+    if (bloques_actuales != NULL) {
+        nuevo_bloques = string_duplicate(bloques_actuales);
+        nuevo_bloques[strlen(nuevo_bloques) - 1] = '\0'; // eliminar ']'
+        string_append_with_format(&nuevo_bloques, ",%d]", contador_bloques);
+    } else {
+        nuevo_bloques = string_from_format("[%d]", contador_bloques);
+    }
+
+    config_set_value(metadata_config, "TAMANIO", tamanio_del_metadata);
+    config_set_value(metadata_config, "ESTADO", "COMMITED");
+    config_set_value(metadata_config, "BLOQUES", nuevo_bloques);
+    config_save(metadata_config);
+    config_destroy(metadata_config);
+
+    // --- Liberar memoria ---
+    free(tamanio_del_metadata);
+    free(contenido);
+    free(hash);
+    free(bloque_fisico);
+    free(ruta_file_arch);
+    free(ruta_bloques_file_init);
+    free(ruta_nuevo_bloque);
+    free(ruta_meta);
+    free(nuevo_bloques);
+
+    log_info(log_storage, "Bloque %s agregado correctamente al tag '%s'.", nuevo_bloque_nombre, nombre_tag);
 }
