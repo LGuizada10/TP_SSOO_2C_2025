@@ -18,6 +18,7 @@ void funcion_para_create_file (char* nombre_file, char* tag);
 void crear_bloque_inicial();
 char* buscar_directorio(char* punto_montaje, char* directorio_padre, char* directorio_hijo);
 bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_archivo_destino, char* tag_destino);
+bool truncate_file(char* file_name,char* tag,int size_new);
 void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion);
 char* construir_ruta( char* raiz,  char* nombre);
 // ESTRUCTURAS ADMINISTRATIVAS
