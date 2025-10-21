@@ -13,12 +13,14 @@ char* PUNTO_MONTAJE;
 int RETARDO_OPERACION;
 int RETARDO_ACCESO_BLOQUE;
 int LOG_LEVEL;
+int cantidad_total_de_workers; 
+
 void se_conecta_un_worker_al_storage(int* socket_del_worker);
 void funcion_para_create_file (char* nombre_file, char* tag);
 void crear_bloque_inicial();
 char* buscar_directorio(char* punto_montaje, char* directorio_padre, char* directorio_hijo);
-bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_archivo_destino, char* tag_destino);
-bool truncate_file(char* file_name,char* tag,int size_new);
+bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_archivo_destino, char* tag_destino,int query_id);
+bool truncate_file(char* file_name,char* tag,int size_new,int identificador_query);
 void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion);
 char* construir_ruta( char* raiz,  char* nombre);
 // ESTRUCTURAS ADMINISTRATIVAS
@@ -68,5 +70,7 @@ pthread_mutex_t mutex_global_bitmap; // Para proteger el acceso al global_bitmap
 pthread_mutex_t mutex_global_blocks_hash_index; // Para proteger el acceso al global_blocks_hash_index.
 pthread_mutex_t mutex_global_files_metadata; // Para proteger el acceso al diccionario global_files_metadata.
 pthread_mutex_t mutex_connected_workers_list; // Para proteger la lista de Workers conectados.
+
+pthread_mutex_t mutex_cantidad_de_workers; // Proteger el autoincremento de la variable global ( cantidad_total_de_workers ) 
 
 #endif

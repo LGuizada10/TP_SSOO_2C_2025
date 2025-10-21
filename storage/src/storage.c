@@ -34,6 +34,7 @@ void creacion_de_hilos_para_escuchar_workers(int fd_escucha){
         pthread_t thread;
         int *fd_conexion_ptr = malloc(sizeof(int));
         *fd_conexion_ptr = accept(fd_escucha, NULL, NULL);
+        
         pthread_create(&thread,
                        NULL,
                        (void*) se_conecta_un_worker_al_storage,
@@ -44,6 +45,7 @@ void creacion_de_hilos_para_escuchar_workers(int fd_escucha){
 
 void se_conecta_un_worker_al_storage(int* socket_del_worker){
     bool key = true;
+    int worker_id;
     while (key) {
         op_code cod_operacion = recibir_operacion(*socket_del_worker);
         log_info(log_storage, "Codigo de operacion cpu: %d",cod_operacion);
@@ -51,21 +53,17 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
         case HANDSHAKE_STORAGE_WORKER:
             // RECIBIR RESPUESTA DEL WORKER
             t_buffer* buffer_ejemplo = recibir_buffer(*socket_del_worker);
-            char*  mensaje_recibido = extraer_string_buffer(buffer_ejemplo);
-            log_info(log_storage,"Recibi mensaje del worker con %s", mensaje_recibido);
-            const char* prefijo = "Hola soy el servidor storage, te acepte el mensaje de ";
-            size_t len = strlen(prefijo) + strlen(mensaje_recibido) + 1; // +1 para '\0'
-            char* mensaje_enviado = malloc(len);
-            if (mensaje_enviado == NULL) {
-                perror("malloc");
-                exit(EXIT_FAILURE);
-            }
-            mensaje_enviado[0] = '\0'; // inicializa como cadena vacía
-            strcat(mensaje_enviado, prefijo);
-            strcat(mensaje_enviado, mensaje_recibido);
+            worker_id = extraer_int_buffer(buffer_ejemplo);
+
+            log_info(log_storage,"##Se conecta el Worker <%d> - Cantidad de Workers: <%d>", worker_id,cantidad_total_de_workers);
+            
+            pthread_mutex_lock(&mutex_cantidad_de_workers);
+            cantidad_total_de_workers++; 
+            pthread_mutex_unlock(&mutex_cantidad_de_workers);
+
             // ENVIAR RESPUESTA AL WORKER
             t_buffer* buffer_enviar_ejemplo_al_worker = crear_buffer();
-            cargar_string_al_buff(buffer_enviar_ejemplo_al_worker, mensaje_enviado);
+            cargar_string_al_buff(buffer_enviar_ejemplo_al_worker, worker_id);
             t_paquete* paquete_para_enviar_al_worker = crear_super_paquete(HANDSHAKE_STORAGE_WORKER, buffer_enviar_ejemplo_al_worker);
             log_info(log_storage, "Se envia mensaje al worker %d", *socket_del_worker);
             enviar_paquete(paquete_para_enviar_al_worker, *socket_del_worker);
@@ -73,13 +71,14 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             break;
         case CREACION_FILE: 
             t_buffer* buffer_creacion_file = recibir_buffer(*socket_del_worker);
+            int query_Id = extraer_int_buffer(buffer_creacion_file);
             char* nombre_file = extraer_string_buffer(buffer_creacion_file);
             char* creacion_tag = extraer_string_buffer(buffer_creacion_file);
 
             usleep(RETARDO_OPERACION * 1000);
 
             funcion_para_create_file (nombre_file, creacion_tag);
-
+            log_info(log_storage,"##<%d> - File Creado <%s>:<%s>", query_Id,nombre_file,creacion_tag);
             free(nombre_file);
             free(creacion_tag);
 
@@ -88,17 +87,31 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             t_paquete* paquete_respuesta_creacion_file = crear_super_paquete(CREACION_FILE, buffer_respuesta_creacion_file);
             enviar_paquete(paquete_respuesta_creacion_file, *socket_del_worker);
             eliminar_paquete(paquete_respuesta_creacion_file);
+
+            
+
             
             break;
         case TRUNCADO_ARCHIVO:
             t_buffer* buffer_truncado = recibir_buffer(*socket_del_worker);
+            int query_identificador=extraer_int_buffer(buffer_truncado);
             char* file_name = extraer_string_buffer(buffer_truncado);
             char* tag = extraer_string_buffer(buffer_truncado);
             char* size_new = extraer_int_buffer(buffer_truncado);
-            truncate_file(file_name,tag,size_new); 
+
+            if( truncate_file(file_name,tag,size_new)){
+                enviar_respuesta_a_worker("OK", socket_del_worker, TRUNCADO_ARCHIVO);
+            }else{
+                enviar_respuesta_a_worker("File / Tag inexistente",socket_del_worker,TRUNCADO_ARCHIVO);
+            }
+            log_info(log_storage, "##<%d> - File Truncado <%s>:<%s> - Tamaño: <%d>", query_identificador,file_name,tag,size_new);
+            free(file_name);
+            free(tag);
+            free(size_new);
             break;
         case TAG_FILE:
             t_buffer* buff_tag = recibir_buffer(*socket_del_worker);
+            int query_tag_file_ID = extraer_int_buffer(buff_tag); 
             char* src_file = extraer_string_buffer(buff_tag); // origen
             char* src_tag = extraer_string_buffer(buff_tag); //origen
             char* dest_file = extraer_string_buffer(buff_tag);
@@ -109,13 +122,28 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             }else{
                 enviar_respuesta_a_worker("NO",socket_del_worker,TAG_FILE);
             }
-            
+            log_info(log_storage, "##<%d> - Tag creado <%s>:<%s>", query_tag_file_ID,dest_file,dest_tag);
+
             free(src_file);
             free(src_tag);
             free(dest_file);
             free(dest_tag);
             break;
         case COMMIT_TAG:
+        /*
+Commit de un Tag
+    Confirmará un File:Tag pasado por parámetro. En caso de que un Tag ya se encuentre confirmado, esta operación no realizará nada. 
+    Para esto se deberá actualizar el archivo metadata del Tag pasando su estado a ''COMMITED''.
+    Se deberá, por cada bloque lógico, buscar si existe algún bloque físico que tenga el mismo contenido 
+    (utilizando el hash y archivo blocks_hash_index.config). En caso de encontrar uno, se deberá liberar el bloque físico actual 
+    y reapuntar el bloque lógico al bloque físico pre-existente. En caso contrario, simplemente se agregará el hash del nuevo
+    contenido al archivo blocks_hash_index.config.
+*/
+            t_buffer* buffer_commited_tag = recibir_buffer(*socket_del_worker);
+            char* src_file = extraer_string_buffer(buffer_commited_tag); // origen
+            char* src_tag = extraer_string_buffer(buffer_commited_tag); //origen
+
+
             break;
         case ESCRITURA_BLOQUE:
             break;
@@ -125,6 +153,12 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             break;
         case -1:
             log_error(log_storage, "Cerrando conexion con el worker %d",*socket_del_worker);
+            pthread_mutex_lock(&mutex_cantidad_de_workers);
+            cantidad_total_de_workers--; 
+            pthread_mutex_unlock(&mutex_cantidad_de_workers);
+            log_info(log_storage,"##Se desconecta el Worker <%d> - Cantidad de Workers: <%d>", worker_id,cantidad_total_de_workers);
+
+           
             key=false;
             break;
         default:
@@ -477,6 +511,8 @@ void crear_bloque_inicial() {
     if (access(ruta_logical_block, F_OK) != 0) {
         // Si no existe el enlace simbólico, lo crea
         link(block0, ruta_logical_block);
+        
+        
         log_info(log_storage, "Enlace simbólico creado: %s", ruta_logical_block);
     } else {
         log_info(log_storage, "Enlace simbólico %s ya existe.", ruta_logical_block);
@@ -610,6 +646,12 @@ int main(int argc, char* argv[]) {
     pthread_mutex_init(&mutex_global_blocks_hash_index, NULL);
     pthread_mutex_init(&mutex_global_files_metadata, NULL);
     pthread_mutex_init(&mutex_connected_workers_list, NULL);
+    pthread_mutex_init(&mutex_cantidad_de_workers, NULL);
+    
+    pthread_mutex_lock(&mutex_cantidad_de_workers);
+    cantidad_total_de_workers=0; 
+    pthread_mutex_unlock(&mutex_cantidad_de_workers);
+
     global_files_metadata = dictionary_create();
 
 
@@ -618,6 +660,7 @@ int main(int argc, char* argv[]) {
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
     inicializar_el_fs ( );
+    // -------------- PRUEBAS ---------------
     funcion_para_create_file ("arch1", "tag_1_0_0"); 
     funcion_para_create_file ("arch2", "tag_2_0_0"); 
     if(duplicar_tag("initial_file","BASE","arch2","nuevo_TAG")){
@@ -630,7 +673,7 @@ int main(int argc, char* argv[]) {
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del TRUNCATE");
     }
-
+    // ---------- PRUEBAS -----------------------
     //creacion_de_hilos_para_escuchar_workers(fd_storage);
 
     
@@ -638,6 +681,7 @@ int main(int argc, char* argv[]) {
     pthread_mutex_destroy(&mutex_global_blocks_hash_index);
     pthread_mutex_destroy(&mutex_global_files_metadata);
     pthread_mutex_destroy(&mutex_connected_workers_list);
+    pthread_mutex_destroy(&mutex_cantidad_de_workers);
     return 0;
 }
 
@@ -689,8 +733,7 @@ char* buscar_directorio(char* base_path, char* padre, char* objetivo) {
 }
 
 
-bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_archivo_destino, char* tag_destino) {
-    log_info(log_storage, "INGRESE A LA FUNCION");
+bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_archivo_destino, char* tag_destino,int query_id) {
     // Construir rutas base
     char* path_archivo_origen = construir_ruta(path_files_dir, nombre_archivo_origen);
     char* path_tag_origen = construir_ruta(path_archivo_origen, tag_origen);
@@ -788,7 +831,7 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
             log_info(log_storage, "Error al crear hard link de %s --> %s (%s)",
                      bloque_fisico, bloque_logico_dest, strerror(errno));
         } else {
-            log_info(log_storage, "Hard link creado: %s --> %s", bloque_logico_dest, bloque_fisico);
+            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_id,nombre_archivo_destino,tag_destino,bloque_logico_dest,bloque_fisico);
         }
 
         free(bloque_fisico);
@@ -821,9 +864,8 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
     return true;
 }
 
-bool truncate_file(char* file_name,char* tag,int size_new){ // falta como nuevo parametro el socker_del_worker
-    char* ruta_file = string_new();
-    ruta_file = construir_ruta(path_files_dir, file_name);
+bool truncate_file(char* file_name,char* tag,int size_new,int query_identificador){ 
+    char* ruta_file = construir_ruta(path_files_dir, file_name);
 
     log_info(log_storage, "FILE NAME %s", file_name);
     log_info(log_storage, "TTAG %s",  tag);
@@ -834,70 +876,77 @@ bool truncate_file(char* file_name,char* tag,int size_new){ // falta como nuevo 
     struct stat st;
     if (stat(ruta_file, &st) != 0) {
         log_info(log_storage, " El archivo destino '%s' no existe.", ruta_file);
-        //enviar_respuesta_a_worker("File / Tag inexistente", socket_del_worker, TRUNCADO_ARCHIVO);
+        free(ruta_file);
         return false;
     }
     char* ruta_tag = construir_ruta(ruta_file, tag);
     if (stat(ruta_tag, &st) != 0) {
         log_info(log_storage, " El directorio FILE / TAG '%s' no existe.", ruta_tag);
-        //enviar_respuesta_a_worker("File / Tag inexistente", socket_del_worker, TRUNCADO_ARCHIVO);
+        free(ruta_file);
+        free(ruta_tag);
         return false;
     }
     char* ruta_metadata = construir_ruta(ruta_tag, "metadata.config");
     t_config* config_file_tag = config_create(ruta_metadata);
-    char* viejo_size = string_new();
-    viejo_size = config_get_string_value(config_file_tag, "TAMANIO");
+    char* viejo_size = config_get_string_value(config_file_tag, "TAMANIO");
     int size_old = atoi(viejo_size);
     log_info(log_storage, "TRUNCADO DE %s:%s de %d a %d", file_name, tag, size_old, size_new);
-    config_set_value(config_file_tag, "TAMANIO", string_itoa(size_new));
+    char* size_str = string_itoa(size_new);
+    config_set_value(config_file_tag, "TAMANIO", size_str);
+    
     char* ruta_logical_blocks = construir_ruta(ruta_tag, "logical_blocks");
-    char* str_cant_bloques_actuales = string_new();
+    
     if(size_new > size_old){
         int cant_bloques_a_asignar = ((size_new- size_old) / BLOCK_SIZE);
         log_info(log_storage, "Se deben asignar %d bloques", cant_bloques_a_asignar);
         int cant_bloques_actuales = size_old / BLOCK_SIZE;
-        char* block0 = string_new();
-        char* nuevo_bloque = string_new();
-        char* ruta_nuevo_bloque = string_new();
+        char* block0 = NULL;
+        char* nuevo_bloque = NULL;
+        char* ruta_nuevo_bloque = NULL;
         for(int i=0; i < cant_bloques_a_asignar;i++){
             cant_bloques_actuales++;
-            str_cant_bloques_actuales = string_itoa(cant_bloques_actuales);
+            char* str_cant_bloques_actuales = string_itoa(cant_bloques_actuales);
             int cant_digitos = strlen(str_cant_bloques_actuales);
             if(cant_digitos == 1){ // 000+ num
                 nuevo_bloque = string_from_format("block000%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
-                link(block0, ruta_nuevo_bloque);
+                
             }else if(cant_digitos == 2){
                 nuevo_bloque = string_from_format("block00%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
-                link(block0, ruta_nuevo_bloque);
+
             }else if(cant_digitos == 3){
                 nuevo_bloque = string_from_format("block0%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
-                link(block0, ruta_nuevo_bloque);
+
             }else if(cant_digitos == 4){
                 nuevo_bloque = string_from_format("block%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
-                link(block0, ruta_nuevo_bloque);
+
             }
+            free(str_cant_bloques_actuales);
+
+
+            link(block0, ruta_nuevo_bloque);
+            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0000.dat);
+            free(block0);
+            free(ruta_nuevo_bloque);
+            free(nuevo_bloque);
         }
-        free(block0);
-        free(ruta_nuevo_bloque);
-        free(nuevo_bloque);
     }else if(size_new < size_old){
         int cant_bloques_a_desasignar = ((size_old - size_new )/ BLOCK_SIZE);
         log_info(log_storage, "Se deben desasignar %d bloques", cant_bloques_a_desasignar);
+        char** array_bloques_fisicos = config_get_array_value(config_file_tag, "BLOQUES");
         for(int i=0; i < cant_bloques_a_desasignar; i++){
             int cant_bloques_actuales = size_old / BLOCK_SIZE;
-            char* str_cant_bloques_actuales = string_new();
-            str_cant_bloques_actuales = string_itoa(cant_bloques_actuales);
+            char* str_cant_bloques_actuales = string_itoa(cant_bloques_actuales);
             int cant_digitos = strlen(str_cant_bloques_actuales);
-            char* bloque_a_eliminar = string_new();
-            char* ruta_bloque_a_eliminar = string_new();
+            char* bloque_a_eliminar = NULL;
+            char* ruta_bloque_a_eliminar = NULL;
             if(cant_digitos == 1){
                 bloque_a_eliminar = string_from_format("block000%s.dat", str_cant_bloques_actuales);
                 ruta_bloque_a_eliminar = construir_ruta(ruta_logical_blocks, bloque_a_eliminar);
@@ -916,11 +965,11 @@ bool truncate_file(char* file_name,char* tag,int size_new){ // falta como nuevo 
                 remove(ruta_bloque_a_eliminar);
             }
             struct stat status_bloque_fisico;
-            char** array_bloques_fisicos = config_get_array_value(config_file_tag, "BLOQUES");
-            char* num_bloque_fisico = string_new();
+            
+            char* num_bloque_fisico =NULL;
             num_bloque_fisico = array_bloques_fisicos[cant_bloques_actuales - 1 - i];
             int cant_digitos_fis = strlen(num_bloque_fisico);
-            char* bloque_fisico_a_eliminar = string_new();
+            char* bloque_fisico_a_eliminar = NULL;
             if(cant_digitos_fis == 1){
                 bloque_fisico_a_eliminar = string_from_format("block000%s.dat", num_bloque_fisico);
             }else if(cant_digitos_fis == 2){
@@ -930,7 +979,7 @@ bool truncate_file(char* file_name,char* tag,int size_new){ // falta como nuevo 
             }else if(cant_digitos_fis == 4){
                 bloque_fisico_a_eliminar = string_from_format("block%s.dat", num_bloque_fisico);
             }
-            char* ruta_bloque_fisico_a_eliminar = string_new();
+            char* ruta_bloque_fisico_a_eliminar = NULL;
             ruta_bloque_fisico_a_eliminar = construir_ruta(path_physical_blocks_dir, bloque_fisico_a_eliminar);
             stat(ruta_bloque_fisico_a_eliminar, &status_bloque_fisico);
             if(status_bloque_fisico.st_nlink == 1){
@@ -954,24 +1003,26 @@ bool truncate_file(char* file_name,char* tag,int size_new){ // falta como nuevo 
                 }
             }
             free(ruta_bloque_fisico_a_eliminar);
-            free(num_bloque_fisico);
+            
             free(bloque_fisico_a_eliminar);
-            string_array_destroy(array_bloques_fisicos);
+            
             free(bloque_a_eliminar);
             free(ruta_bloque_a_eliminar);  
+            free(str_cant_bloques_actuales);
         }
-        
+        string_array_destroy(array_bloques_fisicos);
     }else if(size_new == size_old){
         log_info(log_storage, "No se realiza ningun cambio en el truncado");
     }
-    free(str_cant_bloques_actuales);
+
     free(ruta_logical_blocks);
-    free(viejo_size);
     free(ruta_file);
+    free(size_str);
     free(ruta_tag);
     config_save(config_file_tag);
     config_destroy(config_file_tag);
-    //enviar_respuesta_a_worker("OK", socket_del_worker, TRUNCADO_ARCHIVO);
+    free(ruta_metadata);
+
 }
 
 
@@ -988,121 +1039,3 @@ void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion)
     eliminar_paquete(paquete_para_enviar_al_worker);
     free(buffer_enviar_ejemplo_al_worker);
 }
-/*
-void prueba_bloque(char* ruta_del_FILE, char* nombre_tag) {
-    // --- Construir rutas base ---
-    char* ruta_file_arch = buscar_directorio(path_files_dir, ruta_del_FILE, nombre_tag);
-    char* ruta_bloques_file_init = construir_ruta(ruta_file_arch, "logical_blocks");
-
-    // --- Crear directorio logical_blocks si no existe ---
-    mkdir(ruta_bloques_file_init, 0777);
-
-    // --- Contar bloques existentes ---
-    int contador_bloques = 0;
-    DIR* dir = opendir(ruta_bloques_file_init);
-    if (dir != NULL) {
-        struct dirent* entry;
-        while ((entry = readdir(dir)) != NULL) {
-            if (strncmp(entry->d_name, "block", 5) == 0 && strstr(entry->d_name, ".dat")) {
-                contador_bloques++;
-            }
-        }
-        closedir(dir);
-    }
-
-    // --- Generar nombre del nuevo bloque lógico ---
-    char nuevo_bloque_nombre[64];
-    sprintf(nuevo_bloque_nombre, "block%04d.dat", contador_bloques);
-
-    char* ruta_nuevo_bloque = construir_ruta(ruta_bloques_file_init, nuevo_bloque_nombre);
-    log_info(log_storage, "Se generará nuevo bloque lógico: %s", ruta_nuevo_bloque);
-
-    // --- Crear bloque físico si no existe (en physical_blocks) ---
-    char* bloque_fisico = construir_ruta(path_physical_blocks_dir, nuevo_bloque_nombre);
-    FILE* archivo = fopen(bloque_fisico, "r+");
-    if (archivo == NULL) {
-        archivo = fopen(bloque_fisico, "w+");
-        if (archivo == NULL) {
-            log_error(log_storage, "No se pudo crear el archivo físico %s", bloque_fisico);
-            free(bloque_fisico);
-            free(ruta_file_arch);
-            free(ruta_bloques_file_init);
-            free(ruta_nuevo_bloque);
-            return;
-        }
-
-        log_info(log_storage, "Archivo físico creado: %s", bloque_fisico);
-        char cero = '0';
-        for (int i = 0; i < BLOCK_SIZE; i++) {
-            fwrite(&cero, sizeof(char), 1, archivo);
-        }
-        fflush(archivo);
-        fseek(archivo, 0, SEEK_SET);
-    } else {
-        log_info(log_storage, "Archivo físico %s ya existe.", bloque_fisico);
-    }
-
-    // --- Leer contenido ---
-    char* contenido = malloc(BLOCK_SIZE + 1);
-    memset(contenido, 0, BLOCK_SIZE + 1);
-    fread(contenido, sizeof(char), BLOCK_SIZE, archivo);
-    fclose(archivo);
-
-    log_info(log_storage, "Contenido del bloque antes del hash: %s", contenido);
-
-    // --- Calcular hash ---
-    char* hash = crypto_md5(contenido, BLOCK_SIZE);
-    log_info(log_storage, "HASH : %s", hash);
-
-    // --- Actualizar índice de hashes ---
-    t_config* hash_config = config_create(path_blocks_hash_index_config_file);
-    config_set_value(hash_config, nuevo_bloque_nombre, hash);
-    config_save(hash_config);
-    config_destroy(hash_config);
-
-    // --- Crear hard link en logical_blocks ---
-    if (link(bloque_fisico, ruta_nuevo_bloque) == -1) {
-        log_error(log_storage, "Error al crear enlace: %s -> %s (%s)",
-                  ruta_nuevo_bloque, bloque_fisico, strerror(errno));
-    } else {
-        log_info(log_storage, "Enlace lógico creado: %s → %s", ruta_nuevo_bloque, bloque_fisico);
-    }
-
-    // --- Actualizar metadata del FILE ---
-    char* ruta_meta = construir_ruta(ruta_file_arch, "metadata.config");
-    t_config* metadata_config = config_create(ruta_meta);
-
-    char* tamanio_del_metadata = string_itoa(BLOCK_SIZE);
-    char* bloques_actuales = config_get_string_value(metadata_config, "BLOQUES");
-
-    // Crear nuevo string de bloques con el nuevo índice agregado
-    char* nuevo_bloques = string_new();
-    if (bloques_actuales != NULL) {
-        nuevo_bloques = string_duplicate(bloques_actuales);
-        nuevo_bloques[strlen(nuevo_bloques) - 1] = '\0'; // eliminar ']'
-        string_append_with_format(&nuevo_bloques, ",%d]", contador_bloques);
-    } else {
-        nuevo_bloques = string_from_format("[%d]", contador_bloques);
-    }
-
-    config_set_value(metadata_config, "TAMANIO", tamanio_del_metadata);
-    config_set_value(metadata_config, "ESTADO", "COMMITED");
-    config_set_value(metadata_config, "BLOQUES", nuevo_bloques);
-    config_save(metadata_config);
-    config_destroy(metadata_config);
-
-    // --- Liberar memoria ---
-    free(tamanio_del_metadata);
-    free(contenido);
-    free(hash);
-    free(bloque_fisico);
-    free(ruta_file_arch);
-    free(ruta_bloques_file_init);
-    free(ruta_nuevo_bloque);
-    free(ruta_meta);
-    free(nuevo_bloques);
-
-    log_info(log_storage, "Bloque %s agregado correctamente al tag '%s'.", nuevo_bloque_nombre, nombre_tag);
-}
-
-*/
