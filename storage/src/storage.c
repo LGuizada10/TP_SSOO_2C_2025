@@ -130,20 +130,67 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             free(dest_tag);
             break;
         case COMMIT_TAG:
-        /*
-Commit de un Tag
-    Confirmará un File:Tag pasado por parámetro. En caso de que un Tag ya se encuentre confirmado, esta operación no realizará nada. 
-    Para esto se deberá actualizar el archivo metadata del Tag pasando su estado a ''COMMITED''.
-    Se deberá, por cada bloque lógico, buscar si existe algún bloque físico que tenga el mismo contenido 
-    (utilizando el hash y archivo blocks_hash_index.config). En caso de encontrar uno, se deberá liberar el bloque físico actual 
-    y reapuntar el bloque lógico al bloque físico pre-existente. En caso contrario, simplemente se agregará el hash del nuevo
-    contenido al archivo blocks_hash_index.config.
-*/
             t_buffer* buffer_commited_tag = recibir_buffer(*socket_del_worker);
-            char* src_file = extraer_string_buffer(buffer_commited_tag); // origen
-            char* src_tag = extraer_string_buffer(buffer_commited_tag); //origen
+            char* src_file = extraer_string_buffer(buffer_commited_tag);
+            char* src_tag = extraer_string_buffer(buffer_commited_tag);
 
+            char* ruta_commit = construir_ruta(path_files_dir, src_file);
+            ruta_commit = construir_ruta(ruta_commit_file, src_tag);
+            t_config* metadata_commit = config_create(ruta_commit);
+            char estado_commit[20] = config_get_array_value(metadata_commit, "ESTADO");
+            if(strcmp(estado_commit, "COMMITED") == 0){
+                log_info(log_storage, "El tag ya se encuentra commited");
+                enviar_respuesta_a_worker("OK",socket_del_worker,COMMIT_TAG);
+            }else{
+                config_set_value(metadata_commit, "ESTADO", "COMMITED");
+                char** bloques_commit = config_get_array_value(metadata_commit, "BLOQUES");
+                t_list* lista_bloques_commit = list_create();
+                for(int i = 0; bloques_commit[i] != NULL; i++){
+                    char* bloque_num = bloques_commit[i];
+                    list_add(lista_bloques_commit, bloque_num);
+                }
+                int index = 0;
+                t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
+                char* bloque_key = string_new();
+                char* bloque_key_compare = string_new();
+                while (!list_is_empty(lista_bloques_commit)){
+                    char numero_bloque_fisico_char[5] = list_remove(lista_bloques_commit,0);
+                    index++;
+                    if(strlen(numero_bloque_fisico_char) < 4){
+                        char numero_bloque_fisico_char_padded[5] = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
+                        strcat(numero_bloque_fisico_char_padded, numero_bloque_fisico_char);
+                        strcpy(numero_bloque_fisico_char, numero_bloque_fisico_char_padded);
+                        free(numero_bloque_fisico_char_padded);
+                    }
+                    bloque_key = string_append("block", numero_bloque_fisico_char);
+                    char hash_block_fis[50] = config_get_string_value(hash_index_config, bloque_key);
+                    for(int j = 0; j<list_size(lista_bloques_commit); j++){
+                        char num_bloque_fisico_char_compare[5] = list_get(lista_bloques_commit, j);
+                        if(strlen(num_bloque_fisico_char_compare) < 4){
+                            char num_bloque_fisico_char_compare_padded[5] = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
+                            strcat(num_bloque_fisico_char_compare_padded, num_bloque_fisico_char_compare);
+                            strcpy(num_bloque_fisico_char_compare, num_bloque_fisico_char_compare_padded);
+                            free(num_bloque_fisico_char_compare_padded);
+                        }
+                        bloque_key_compare = string_append("block", num_bloque_fisico_char_compare);
+                        char siguiente_bloque_char[50] = config_get_string_value(hash_index_config, bloque_key_compare);
+                        //TODO: comparar los hash
+                    }
+                }
+                free(bloque_key_compare);
+                free(bloque_key);
+                config_save(hash_index_config);
+                config_destroy(hash_index_config);
+                list_destroy_and_destroy_elements(lista_bloques_commit, free);
+                string_array_destroy(bloques_commit);
+            }
 
+            config_save(metadata_commit);
+            config_destroy(metadata_commit);
+            string_array_destroy(bloques_commit);
+            free(ruta_commit);
+            free(src_file);
+            free(src_tag);
             break;
         case ESCRITURA_BLOQUE:
             break;
