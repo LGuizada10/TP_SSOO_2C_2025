@@ -383,3 +383,38 @@ char* op_code_to_string(op_code code) {
             return "INVALID_OP_CODE";
     }
 }
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+char* array_to_string(char** array) {
+    if (array == NULL) {
+        return strdup("{}");
+    }
+
+    // Calcular el tamaño necesario para el string final
+    size_t total_length = 2; // Para los '{' y '}'
+    for (int i = 0; array[i] != NULL; i++) {
+        total_length += strlen(array[i]) + 1; // Longitud del string + 1 para la coma
+    }
+
+    // Reservar memoria para el string final
+    char* result = malloc(total_length);
+    if (result == NULL) {
+        perror("Error al asignar memoria");
+        exit(EXIT_FAILURE);
+    }
+
+    // Construir el string
+    strcpy(result, "[");
+    for (int i = 0; array[i] != NULL; i++) {
+        strcat(result, array[i]);
+        if (array[i + 1] != NULL) {
+            strcat(result, ",");
+        }
+    }
+    strcat(result, "]");
+
+    return result;
+}

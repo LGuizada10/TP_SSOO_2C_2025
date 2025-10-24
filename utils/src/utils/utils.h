@@ -120,6 +120,7 @@ t_buffer* recibir_buffer(int socket_cliente);
 
 // OTRAS FUNCIONES
 char* op_code_to_string(op_code code);
+char* array_to_string(char** array);
 
 
 #endif

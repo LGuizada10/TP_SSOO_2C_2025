@@ -23,6 +23,7 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
 bool truncate_file(char* file_name,char* tag,int size_new,int identificador_query);
 void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion);
 char* construir_ruta( char* raiz,  char* nombre);
+bool commitear_tag(char* src_file, char* src_tag);
 // ESTRUCTURAS ADMINISTRATIVAS
 typedef enum {
     WORK_IN_PROGRESS,

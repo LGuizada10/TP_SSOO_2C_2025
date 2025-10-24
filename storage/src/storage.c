@@ -99,7 +99,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             char* tag = extraer_string_buffer(buffer_truncado);
             char* size_new = extraer_int_buffer(buffer_truncado);
 
-            if( truncate_file(file_name,tag,size_new)){
+            if( truncate_file(file_name,tag,size_new,query_identificador)){
                 enviar_respuesta_a_worker("OK", socket_del_worker, TRUNCADO_ARCHIVO);
             }else{
                 enviar_respuesta_a_worker("File / Tag inexistente",socket_del_worker,TRUNCADO_ARCHIVO);
@@ -117,7 +117,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             char* dest_file = extraer_string_buffer(buff_tag);
             char* dest_tag = extraer_string_buffer(buff_tag);
             
-            if(duplicar_tag(src_file,src_tag,dest_file,dest_tag)){
+            if(duplicar_tag(src_file,src_tag,dest_file,dest_tag,query_tag_file_ID)){
                 enviar_respuesta_a_worker("OK",socket_del_worker,TAG_FILE);
             }else{
                 enviar_respuesta_a_worker("NO",socket_del_worker,TAG_FILE);
@@ -131,66 +131,18 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             break;
         case COMMIT_TAG:
             t_buffer* buffer_commited_tag = recibir_buffer(*socket_del_worker);
-            char* src_file = extraer_string_buffer(buffer_commited_tag);
-            char* src_tag = extraer_string_buffer(buffer_commited_tag);
+            int QUERY_ID = extraer_int_buffer(buffer_commited_tag);
+            char* src_file_commit = extraer_string_buffer(buffer_commited_tag);
+            char* src_tag_commit = extraer_string_buffer(buffer_commited_tag);
 
-            char* ruta_commit = construir_ruta(path_files_dir, src_file);
-            ruta_commit = construir_ruta(ruta_commit_file, src_tag);
-            t_config* metadata_commit = config_create(ruta_commit);
-            char estado_commit[20] = config_get_array_value(metadata_commit, "ESTADO");
-            if(strcmp(estado_commit, "COMMITED") == 0){
-                log_info(log_storage, "El tag ya se encuentra commited");
+            log_info(log_storage, "##<%d> - Commit de File:Tag <%s>:<%s>", QUERY_ID,src_file_commit,src_tag_commit);
+            if(commitear_tag(src_file_commit,src_tag_commit)){
                 enviar_respuesta_a_worker("OK",socket_del_worker,COMMIT_TAG);
             }else{
-                config_set_value(metadata_commit, "ESTADO", "COMMITED");
-                char** bloques_commit = config_get_array_value(metadata_commit, "BLOQUES");
-                t_list* lista_bloques_commit = list_create();
-                for(int i = 0; bloques_commit[i] != NULL; i++){
-                    char* bloque_num = bloques_commit[i];
-                    list_add(lista_bloques_commit, bloque_num);
-                }
-                int index = 0;
-                t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
-                char* bloque_key = string_new();
-                char* bloque_key_compare = string_new();
-                while (!list_is_empty(lista_bloques_commit)){
-                    char numero_bloque_fisico_char[5] = list_remove(lista_bloques_commit,0);
-                    index++;
-                    if(strlen(numero_bloque_fisico_char) < 4){
-                        char numero_bloque_fisico_char_padded[5] = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
-                        strcat(numero_bloque_fisico_char_padded, numero_bloque_fisico_char);
-                        strcpy(numero_bloque_fisico_char, numero_bloque_fisico_char_padded);
-                        free(numero_bloque_fisico_char_padded);
-                    }
-                    bloque_key = string_append("block", numero_bloque_fisico_char);
-                    char hash_block_fis[50] = config_get_string_value(hash_index_config, bloque_key);
-                    for(int j = 0; j<list_size(lista_bloques_commit); j++){
-                        char num_bloque_fisico_char_compare[5] = list_get(lista_bloques_commit, j);
-                        if(strlen(num_bloque_fisico_char_compare) < 4){
-                            char num_bloque_fisico_char_compare_padded[5] = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
-                            strcat(num_bloque_fisico_char_compare_padded, num_bloque_fisico_char_compare);
-                            strcpy(num_bloque_fisico_char_compare, num_bloque_fisico_char_compare_padded);
-                            free(num_bloque_fisico_char_compare_padded);
-                        }
-                        bloque_key_compare = string_append("block", num_bloque_fisico_char_compare);
-                        char siguiente_bloque_char[50] = config_get_string_value(hash_index_config, bloque_key_compare);
-                        //TODO: comparar los hash
-                    }
-                }
-                free(bloque_key_compare);
-                free(bloque_key);
-                config_save(hash_index_config);
-                config_destroy(hash_index_config);
-                list_destroy_and_destroy_elements(lista_bloques_commit, free);
-                string_array_destroy(bloques_commit);
+                 enviar_respuesta_a_worker("NO",socket_del_worker,COMMIT_TAG);
             }
-
-            config_save(metadata_commit);
-            config_destroy(metadata_commit);
-            string_array_destroy(bloques_commit);
-            free(ruta_commit);
-            free(src_file);
-            free(src_tag);
+            free(src_file_commit);
+            free(src_tag_commit);
             break;
         case ESCRITURA_BLOQUE:
             break;
@@ -710,15 +662,22 @@ int main(int argc, char* argv[]) {
     // -------------- PRUEBAS ---------------
     funcion_para_create_file ("arch1", "tag_1_0_0"); 
     funcion_para_create_file ("arch2", "tag_2_0_0"); 
-    if(duplicar_tag("initial_file","BASE","arch2","nuevo_TAG")){
+    if(duplicar_tag("initial_file","BASE","arch2","nuevo_TAG",2)){
         log_info(log_storage, "SE REALIZO LA FUNCION DUPLICAR_TAG");
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO");
     }
-    if(truncate_file("arch2","nuevo_TAG",256)){
+    if(truncate_file("arch2","nuevo_TAG",256,2)){
         log_info(log_storage, ":D TRUNCATE FILE HECHO");
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del TRUNCATE");
+    }
+    link("/home/utnso/storage/physical_blocks/block0004.dat",
+         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000002.dat");
+    if(commitear_tag("arch2","nuevo_TAG")){
+        log_info(log_storage, ":D COMMIT TAG HECHO");
+    }else{
+        log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
     }
     // ---------- PRUEBAS -----------------------
     //creacion_de_hilos_para_escuchar_workers(fd_storage);
@@ -955,22 +914,33 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
             char* str_cant_bloques_actuales = string_itoa(cant_bloques_actuales);
             int cant_digitos = strlen(str_cant_bloques_actuales);
             if(cant_digitos == 1){ // 000+ num
-                nuevo_bloque = string_from_format("block000%s.dat", str_cant_bloques_actuales);
+                nuevo_bloque = string_from_format("00000%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
                 
             }else if(cant_digitos == 2){
-                nuevo_bloque = string_from_format("block00%s.dat", str_cant_bloques_actuales);
+                nuevo_bloque = string_from_format("0000%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
 
             }else if(cant_digitos == 3){
-                nuevo_bloque = string_from_format("block0%s.dat", str_cant_bloques_actuales);
+                nuevo_bloque = string_from_format("000%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
 
             }else if(cant_digitos == 4){
-                nuevo_bloque = string_from_format("block%s.dat", str_cant_bloques_actuales);
+                nuevo_bloque = string_from_format("00%s.dat", str_cant_bloques_actuales);
+                ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
+                block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
+
+            }else if(cant_digitos == 5){
+                nuevo_bloque = string_from_format("0%s.dat", str_cant_bloques_actuales);
+                ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
+                block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
+
+            }
+            else if(cant_digitos == 6){
+                nuevo_bloque = string_from_format("%s.dat", str_cant_bloques_actuales);
                 ruta_nuevo_bloque = construir_ruta(ruta_logical_blocks, nuevo_bloque);
                 block0 = construir_ruta(path_physical_blocks_dir, "block0000.dat");
 
@@ -979,7 +949,7 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
 
 
             link(block0, ruta_nuevo_bloque);
-            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0000.dat);
+            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0);
             free(block0);
             free(ruta_nuevo_bloque);
             free(nuevo_bloque);
@@ -1085,4 +1055,125 @@ void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion)
     enviar_paquete(paquete_para_enviar_al_worker, *socket_worker);
     eliminar_paquete(paquete_para_enviar_al_worker);
     free(buffer_enviar_ejemplo_al_worker);
+}
+bool commitear_tag(char* src_file, char* src_tag){
+    char* ruta_commit = construir_ruta(path_files_dir, src_file);
+    struct stat st;
+    if(stat(ruta_commit, &st) != 0){
+        log_error(log_storage, "El file no existe en el commit");
+        free(ruta_commit);
+
+        return false;
+        
+    }
+    ruta_commit = construir_ruta(ruta_commit, src_tag);
+    if(stat(ruta_commit, &st) != 0){
+        log_error(log_storage, "El tag no existe en el commit");
+        
+        free(ruta_commit);
+        return false;
+    }
+    char* ruta_commit_logical_blocks = construir_ruta(ruta_commit, "logical_blocks");
+    char* ruta_commit_meta = construir_ruta(ruta_commit, "metadata.config");
+    t_config* metadata_commit = config_create(ruta_commit_meta);
+    char* estado_commit = config_get_string_value(metadata_commit, "ESTADO");
+    log_info(log_storage, "ESTADO DEL COMMIT: %s", estado_commit);
+    if(strcmp(estado_commit, "COMMITED") == 0){
+        log_info(log_storage, "El tag ya se encuentra commited");
+
+        config_save(metadata_commit);
+
+        config_destroy(metadata_commit);
+        free(ruta_commit);
+        free(ruta_commit_logical_blocks);
+        free(ruta_commit_meta);
+        return false;
+        
+    }else{
+        config_set_value(metadata_commit, "ESTADO", "COMMITED");
+        char** bloques_commit = config_get_array_value(metadata_commit, "BLOQUES");
+        t_list* lista_bloques_commit = list_create();
+        for(int i = 0; bloques_commit[i] != NULL; i++){
+            char* bloque_num = bloques_commit[i];
+            list_add(lista_bloques_commit, bloque_num);
+        }
+        t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
+        char* bloque_key_compare = string_new();
+        int value = 0;
+        while (!list_is_empty(lista_bloques_commit)){
+            char* bloque_key = string_new();
+            char* numero_bloque_fisico_char = string_new();
+            numero_bloque_fisico_char = list_remove(lista_bloques_commit, 0);
+            value++;
+            char* numero_bloque_fisico_char_copia = string_duplicate(numero_bloque_fisico_char);
+            if(strlen(numero_bloque_fisico_char) < 4){
+                char* numero_bloque_fisico_char_padded = string_new();
+                numero_bloque_fisico_char_padded = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
+                string_append(&numero_bloque_fisico_char_padded, numero_bloque_fisico_char);
+                numero_bloque_fisico_char = string_duplicate(numero_bloque_fisico_char_padded);
+                free(numero_bloque_fisico_char_padded);
+            }
+            string_append(&bloque_key, "block");
+            string_append(&bloque_key, numero_bloque_fisico_char);
+            char* hash_block_fis = config_get_string_value(hash_index_config, bloque_key);
+            
+            for(int j = 0; j<list_size(lista_bloques_commit); j++){
+                char* num_bloque_fisico_char_compare = string_new();
+                num_bloque_fisico_char_compare = list_get(lista_bloques_commit, j);
+                if(strlen(num_bloque_fisico_char_compare) < 4){
+                    char* num_bloque_fisico_char_compare_padded = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
+                    string_append(&num_bloque_fisico_char_compare_padded, num_bloque_fisico_char_compare);
+                    num_bloque_fisico_char_compare = string_duplicate(num_bloque_fisico_char_compare_padded);
+                    free(num_bloque_fisico_char_compare_padded);
+                }
+                string_append(&bloque_key_compare, "block");
+                string_append(&bloque_key_compare, num_bloque_fisico_char_compare);
+                char* siguiente_bloque_char = config_get_string_value(hash_index_config, bloque_key_compare);
+                if(strcmp(bloque_key, bloque_key_compare) != 0){
+                    if(strcmp(hash_block_fis, siguiente_bloque_char) == 0){
+                        log_warning(log_storage, "ATENCION: BLOQUES CON CONTENIDO DUPLICADO DETECTADOS EN COMMIT <%s> Y <%s>", bloque_key, bloque_key_compare);
+                        char* original = string_duplicate(numero_bloque_fisico_char_copia);
+                        char* num_bloque_logico_dup = string_new();
+                        if(strlen(num_bloque_logico_dup) < 6){
+                            char* num_bloque_logico_dup_padded = string_repeat('0', 6 - strlen(num_bloque_logico_dup));
+                            strcat(num_bloque_logico_dup_padded, num_bloque_logico_dup);
+                            strcpy(num_bloque_logico_dup, num_bloque_logico_dup_padded);
+                            free(num_bloque_logico_dup_padded);
+                        }
+                        char* ruta_bloque_duplicado = construir_ruta(ruta_commit_logical_blocks, num_bloque_logico_dup);
+                        string_append(&ruta_bloque_duplicado, ".dat");
+                        unlink(ruta_bloque_duplicado);
+                        char* bloque_key_dat = string_new();
+                        bloque_key_dat=string_duplicate(bloque_key);
+                        string_append(&bloque_key_dat, ".dat");
+
+                        char* ruta_bloque_fisico = construir_ruta(path_physical_blocks_dir, bloque_key_dat);
+                        link(ruta_bloque_fisico, ruta_bloque_duplicado);
+                        free(bloque_key_dat);
+                        free(num_bloque_logico_dup);
+                        bloques_commit[value] = original;
+                        char* string_de_bloques = string_new();
+                        string_de_bloques = array_to_string(bloques_commit);
+                        config_set_value(metadata_commit, "BLOQUES", string_de_bloques);
+                        free(ruta_bloque_duplicado);
+                        free(string_de_bloques);
+                    }
+                }
+                free(bloque_key_compare);
+            }
+            free(numero_bloque_fisico_char);
+            free(bloque_key);
+
+        }
+        config_save(hash_index_config);
+        config_destroy(hash_index_config);
+        list_destroy_and_destroy_elements(lista_bloques_commit, free);
+        string_array_destroy(bloques_commit);
+        
+    }
+
+    config_save(metadata_commit);
+    config_destroy(metadata_commit);
+    free(ruta_commit);
+    return true;
 }
