@@ -63,7 +63,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
 
             // ENVIAR RESPUESTA AL WORKER
             t_buffer* buffer_enviar_ejemplo_al_worker = crear_buffer();
-            cargar_string_al_buff(buffer_enviar_ejemplo_al_worker, worker_id);
+            cargar_int_al_buff(buffer_enviar_ejemplo_al_worker, worker_id);
             t_paquete* paquete_para_enviar_al_worker = crear_super_paquete(HANDSHAKE_STORAGE_WORKER, buffer_enviar_ejemplo_al_worker);
             log_info(log_storage, "Se envia mensaje al worker %d", *socket_del_worker);
             enviar_paquete(paquete_para_enviar_al_worker, *socket_del_worker);
@@ -97,7 +97,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             int query_identificador=extraer_int_buffer(buffer_truncado);
             char* file_name = extraer_string_buffer(buffer_truncado);
             char* tag = extraer_string_buffer(buffer_truncado);
-            char* size_new = extraer_int_buffer(buffer_truncado);
+            int size_new = extraer_int_buffer(buffer_truncado);
 
             if( truncate_file(file_name,tag,size_new,query_identificador)){
                 enviar_respuesta_a_worker("OK", socket_del_worker, TRUNCADO_ARCHIVO);
@@ -107,7 +107,6 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             log_info(log_storage, "##<%d> - File Truncado <%s>:<%s> - Tamaño: <%d>", query_identificador,file_name,tag,size_new);
             free(file_name);
             free(tag);
-            free(size_new);
             break;
         case TAG_FILE:
             t_buffer* buff_tag = recibir_buffer(*socket_del_worker);
@@ -150,19 +149,17 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             break;
         case ELIMINAR_TAG:
             break;
-        case -1:
-            log_error(log_storage, "Cerrando conexion con el worker %d",*socket_del_worker);
-            pthread_mutex_lock(&mutex_cantidad_de_workers);
-            cantidad_total_de_workers--; 
-            pthread_mutex_unlock(&mutex_cantidad_de_workers);
-            log_info(log_storage,"##Se desconecta el Worker <%d> - Cantidad de Workers: <%d>", worker_id,cantidad_total_de_workers);
-
-           
-            key=false;
-            break;
         default:
-            log_warning(log_storage,"Operacion desconocida de storage");
-            continue;
+            if (cod_operacion == -1) {
+                log_error(log_storage, "Cerrando conexion con el worker %d", *socket_del_worker);
+                pthread_mutex_lock(&mutex_cantidad_de_workers);
+                cantidad_total_de_workers--;
+                pthread_mutex_unlock(&mutex_cantidad_de_workers);
+                log_info(log_storage, "##Se desconecta el Worker <%d> - Cantidad de Workers: <%d>", worker_id, cantidad_total_de_workers);
+                key = false;
+            } else {
+                log_warning(log_storage, "Operacion desconocida de storage");
+            }
             break;
         }
     }
@@ -246,119 +243,122 @@ void inicializar_superblock(char* ruta_superblock) {
 
 void inicializar_bitmap(char* ruta_bitMap) {
     FILE* archivo_bitmap = fopen(ruta_bitMap, "rb+");
-    
+
     // Caso A: Inicialización desde cero (archivo no existe o se eliminó)
     if (archivo_bitmap == NULL) {
         log_info(log_storage, "Inicializando bitmap desde cero...");
-        
+
         // Calcular cantidad de bloques
         uint32_t cantidad_bloques = FS_SIZE / BLOCK_SIZE;
-        
+
         // Calcular tamaño en bytes del bitarray
         size_t tamanio_bytes = (cantidad_bloques + 7) / 8; // Redondeo hacia arriba
-        log_info(log_storage,"tamanio en bytes del bitarray : %d", tamanio_bytes);
+        log_info(log_storage, "Tamaño en bytes del bitarray: %zu", tamanio_bytes);
+
         // Crear buffer inicializado en ceros
         uint8_t* buffer = calloc(tamanio_bytes, sizeof(uint8_t));
         if (buffer == NULL) {
             log_error(log_storage, "Error al asignar memoria para el bitmap");
-            return -1;
+            return;
         }
-        
+
         // Crear la estructura bitarray
-        global_bitmap = bitarray_create_with_mode(buffer, tamanio_bytes, LSB_FIRST);
+        global_bitmap = bitarray_create_with_mode((char *)buffer, tamanio_bytes, LSB_FIRST);
         if (global_bitmap == NULL) {
             log_error(log_storage, "Error al crear la estructura bitarray");
             free(buffer);
-            return -1;
+            return;
         }
-        
+
         // Marcar bloque 0 como ocupado (para el initial_file)
         bitarray_set_bit(global_bitmap, 0);
         log_info(log_storage, "Bloque 0 marcado como ocupado para initial_file");
-        
+
         // Persistir el bitmap en disco
         archivo_bitmap = fopen(ruta_bitMap, "wb");
         if (archivo_bitmap == NULL) {
             log_error(log_storage, "Error al crear el archivo bitmap.bin");
             bitarray_destroy(global_bitmap);
-            return -1;
+            free(buffer);
+            return;
         }
-        
+
         size_t escritos = fwrite(buffer, sizeof(uint8_t), tamanio_bytes, archivo_bitmap);
         if (escritos != tamanio_bytes) {
             log_error(log_storage, "Error al escribir el bitmap en disco");
             fclose(archivo_bitmap);
             bitarray_destroy(global_bitmap);
-            return -1;
+            free(buffer);
+            return;
         }
-        
+
         fclose(archivo_bitmap);
         log_info(log_storage, "Bitmap inicializado correctamente desde cero. Tamaño: %d bloques (%zu bytes)", 
                  cantidad_bloques, tamanio_bytes);
-        
+
     } 
     // Caso B: Restauración de FS existente
     else {
         log_info(log_storage, "Cargando bitmap existente...");
-        
+
         // Obtener tamaño del archivo
         fseek(archivo_bitmap, 0, SEEK_END);
         long file_size = ftell(archivo_bitmap);
         rewind(archivo_bitmap);
-        
+
         // Calcular cantidad de bloques esperada
         uint32_t cantidad_bloques = FS_SIZE / BLOCK_SIZE;
         size_t tamanio_esperado = (cantidad_bloques + 7) / 8;
-        
+
         // Verificar consistencia del tamaño
         if (file_size < tamanio_esperado) {
             log_warning(log_storage, "El archivo bitmap.bin es más pequeño de lo esperado. Puede haber bloques no considerados.");
         } else if (file_size > tamanio_esperado) {
             log_warning(log_storage, "El archivo bitmap.bin es más grande de lo esperado. Se truncará a %zu bytes.", tamanio_esperado);
         }
-        
+
         // Leer el contenido del archivo
         size_t tamanio_leer = (file_size < tamanio_esperado) ? file_size : tamanio_esperado;
         uint8_t* buffer = malloc(tamanio_leer);
         if (buffer == NULL) {
             log_error(log_storage, "Error al asignar memoria para cargar el bitmap");
             fclose(archivo_bitmap);
-            return -1;
+            return;
         }
-        
+
         size_t leidos = fread(buffer, sizeof(uint8_t), tamanio_leer, archivo_bitmap);
         if (leidos != tamanio_leer) {
             log_error(log_storage, "Error al leer el archivo bitmap.bin");
             free(buffer);
             fclose(archivo_bitmap);
-            return -1;
+            return;
         }
-        
+
         fclose(archivo_bitmap);
-        
+
         // Si el archivo era más pequeño, completar con ceros
         if (tamanio_leer < tamanio_esperado) {
-            buffer = realloc(buffer, tamanio_esperado);
-            if (buffer == NULL) {
+            uint8_t* buffer_realloc = realloc(buffer, tamanio_esperado);
+            if (buffer_realloc == NULL) {
                 log_error(log_storage, "Error al realocar memoria para el bitmap");
-                return -1;
+                free(buffer);
+                return;
             }
+            buffer = buffer_realloc;
             memset(buffer + tamanio_leer, 0, tamanio_esperado - tamanio_leer);
         }
-        
+
         // Crear la estructura bitarray
-        global_bitmap = bitarray_create_with_mode(buffer, tamanio_esperado, LSB_FIRST);
+        global_bitmap = bitarray_create_with_mode((char*)buffer, tamanio_esperado, LSB_FIRST);
         if (global_bitmap == NULL) {
             log_error(log_storage, "Error al crear la estructura bitarray");
             free(buffer);
-            return -1;
+            return;
         }
-        
+
         log_info(log_storage, "Bitmap cargado correctamente. Tamaño: %d bloques (%zu bytes)", 
                  cantidad_bloques, tamanio_esperado);
     }
-    
-    return 0;
 }
 
 
@@ -1066,7 +1066,9 @@ bool commitear_tag(char* src_file, char* src_tag){
         return false;
         
     }
-    ruta_commit = construir_ruta(ruta_commit, src_tag);
+    char* nueva_ruta_commit = construir_ruta(ruta_commit, src_tag);
+    free(ruta_commit);  // Liberar memoria previa
+    ruta_commit = nueva_ruta_commit;
     if(stat(ruta_commit, &st) != 0){
         log_error(log_storage, "El tag no existe en el commit");
         
@@ -1094,22 +1096,20 @@ bool commitear_tag(char* src_file, char* src_tag){
         char** bloques_commit = config_get_array_value(metadata_commit, "BLOQUES");
         t_list* lista_bloques_commit = list_create();
         for(int i = 0; bloques_commit[i] != NULL; i++){
-            char* bloque_num = bloques_commit[i];
-            list_add(lista_bloques_commit, bloque_num);
+            list_add(lista_bloques_commit, strdup(bloques_commit[i]));  // Usar strdup para evitar problemas
         }
         t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
         char* bloque_key_compare = string_new();
         int value = 0;
         while (!list_is_empty(lista_bloques_commit)){
             char* bloque_key = string_new();
-            char* numero_bloque_fisico_char = string_new();
-            numero_bloque_fisico_char = list_remove(lista_bloques_commit, 0);
+            char* numero_bloque_fisico_char = list_remove(lista_bloques_commit, 0);
             value++;
             char* numero_bloque_fisico_char_copia = string_duplicate(numero_bloque_fisico_char);
             if(strlen(numero_bloque_fisico_char) < 4){
-                char* numero_bloque_fisico_char_padded = string_new();
-                numero_bloque_fisico_char_padded = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
+                char* numero_bloque_fisico_char_padded = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
                 string_append(&numero_bloque_fisico_char_padded, numero_bloque_fisico_char);
+                free(numero_bloque_fisico_char);
                 numero_bloque_fisico_char = string_duplicate(numero_bloque_fisico_char_padded);
                 free(numero_bloque_fisico_char_padded);
             }
@@ -1117,24 +1117,29 @@ bool commitear_tag(char* src_file, char* src_tag){
             string_append(&bloque_key, numero_bloque_fisico_char);
             char* hash_block_fis = config_get_string_value(hash_index_config, bloque_key);
             
-            for(int j = 0; j<list_size(lista_bloques_commit); j++){
-                char* num_bloque_fisico_char_compare = string_new();
-                num_bloque_fisico_char_compare = list_get(lista_bloques_commit, j);
-                if(strlen(num_bloque_fisico_char_compare) < 4){
+            for (int j = 0; j < list_size(lista_bloques_commit); j++) {
+                char* num_bloque_fisico_char_compare = list_get(lista_bloques_commit, j);
+                if (strlen(num_bloque_fisico_char_compare) < 4) {
                     char* num_bloque_fisico_char_compare_padded = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
                     string_append(&num_bloque_fisico_char_compare_padded, num_bloque_fisico_char_compare);
+                    char* temp = num_bloque_fisico_char_compare;  // Guardar referencia para liberar
                     num_bloque_fisico_char_compare = string_duplicate(num_bloque_fisico_char_compare_padded);
                     free(num_bloque_fisico_char_compare_padded);
+                    free(temp);  // Liberar la cadena original
                 }
+            
+                free(bloque_key_compare);  // Liberar antes de reiniciar
+                bloque_key_compare = string_new();
                 string_append(&bloque_key_compare, "block");
                 string_append(&bloque_key_compare, num_bloque_fisico_char_compare);
+            
                 char* siguiente_bloque_char = config_get_string_value(hash_index_config, bloque_key_compare);
-                if(strcmp(bloque_key, bloque_key_compare) != 0){
-                    if(strcmp(hash_block_fis, siguiente_bloque_char) == 0){
+                if (strcmp(bloque_key, bloque_key_compare) != 0) {
+                    if (strcmp(hash_block_fis, siguiente_bloque_char) == 0) {
                         log_warning(log_storage, "ATENCION: BLOQUES CON CONTENIDO DUPLICADO DETECTADOS EN COMMIT <%s> Y <%s>", bloque_key, bloque_key_compare);
                         char* original = string_duplicate(numero_bloque_fisico_char_copia);
                         char* num_bloque_logico_dup = string_new();
-                        if(strlen(num_bloque_logico_dup) < 6){
+                        if (strlen(num_bloque_logico_dup) < 6) {
                             char* num_bloque_logico_dup_padded = string_repeat('0', 6 - strlen(num_bloque_logico_dup));
                             strcat(num_bloque_logico_dup_padded, num_bloque_logico_dup);
                             strcpy(num_bloque_logico_dup, num_bloque_logico_dup_padded);
@@ -1144,9 +1149,9 @@ bool commitear_tag(char* src_file, char* src_tag){
                         string_append(&ruta_bloque_duplicado, ".dat");
                         unlink(ruta_bloque_duplicado);
                         char* bloque_key_dat = string_new();
-                        bloque_key_dat=string_duplicate(bloque_key);
+                        bloque_key_dat = string_duplicate(bloque_key);
                         string_append(&bloque_key_dat, ".dat");
-
+            
                         char* ruta_bloque_fisico = construir_ruta(path_physical_blocks_dir, bloque_key_dat);
                         link(ruta_bloque_fisico, ruta_bloque_duplicado);
                         free(bloque_key_dat);
@@ -1159,12 +1164,13 @@ bool commitear_tag(char* src_file, char* src_tag){
                         free(string_de_bloques);
                     }
                 }
-                free(bloque_key_compare);
             }
+            free(numero_bloque_fisico_char_copia);
             free(numero_bloque_fisico_char);
             free(bloque_key);
 
         }
+        free(bloque_key_compare);
         config_save(hash_index_config);
         config_destroy(hash_index_config);
         list_destroy_and_destroy_elements(lista_bloques_commit, free);
@@ -1175,5 +1181,8 @@ bool commitear_tag(char* src_file, char* src_tag){
     config_save(metadata_commit);
     config_destroy(metadata_commit);
     free(ruta_commit);
+    free(ruta_commit_logical_blocks);
+    free(ruta_commit_meta);
     return true;
 }
+
