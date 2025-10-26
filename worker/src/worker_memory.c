@@ -197,6 +197,7 @@ void simular_retardo_memoria() {
 
 void enviar_create_storage(char* file_name, char* tag) {
     t_buffer* buffer = crear_buffer();
+    cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
     cargar_string_al_buff(buffer, tag);
     
@@ -217,6 +218,7 @@ void enviar_create_storage(char* file_name, char* tag) {
 
 void enviar_truncate_storage(char* file_name, char* tag, int size) {
     t_buffer* buffer = crear_buffer();
+    cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
     cargar_string_al_buff(buffer, tag);
     cargar_int_al_buff(buffer, size);
@@ -225,8 +227,13 @@ void enviar_truncate_storage(char* file_name, char* tag, int size) {
     enviar_paquete(paquete, fd_storage);
     eliminar_paquete(paquete);
     
-    // Storage no envía respuesta para TRUNCATE aún (solo break en switch)
-    log_info(log_worker, "TRUNCATE enviado a storage para %s:%s tamaño %d", file_name, tag, size);
+    // Recibir respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == TRUNCADO_ARCHIVO) {
+        t_buffer* buf_resp = recibir_buffer(fd_storage);
+        free(buf_resp);
+        log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s tamaño %d", file_name, tag, size);
+    }
 }
 
 void enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {

@@ -87,7 +87,7 @@ extern int current_query_id; // ID de la query actual para logs
 // Funciones principales
 void iniciar_config_worker(char* ruta_config);
 void conectarse_a_master(int id_worker);
-void conectarse_a_storage(void);
+void conectarse_a_storage(int id_worker);
 void inicializar_memoria_interna(void);
 void procesar_query(int query_id, char* query_path);
 void procesar_query_hilo(void* args_ptr);
