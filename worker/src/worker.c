@@ -314,6 +314,8 @@ t_instruction* parsear_instruccion(char* linea) {
 }
 
 void ejecutar_instruccion(t_instruction* instruccion) {
+
+    // TODO: Agregar manejo de respuesta desde storage.
     switch(instruccion->type) {
         case INSTR_CREATE:
             ejecutar_create(instruccion->file_name, instruccion->tag);
