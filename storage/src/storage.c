@@ -63,7 +63,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
 
             // ENVIAR RESPUESTA AL WORKER
             t_buffer* buffer_enviar_ejemplo_al_worker = crear_buffer();
-            cargar_int_al_buff(buffer_enviar_ejemplo_al_worker, worker_id);
+            cargar_string_al_buff(buffer_enviar_ejemplo_al_worker, "OK");
             t_paquete* paquete_para_enviar_al_worker = crear_super_paquete(HANDSHAKE_STORAGE_WORKER, buffer_enviar_ejemplo_al_worker);
             log_info(log_storage, "Se envia mensaje al worker %d", *socket_del_worker);
             enviar_paquete(paquete_para_enviar_al_worker, *socket_del_worker);
@@ -144,6 +144,101 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             free(src_tag_commit);
             break;
         case ESCRITURA_BLOQUE:
+            //FALTAN CASOS DE ERRORES Y TESTEAR
+            t_buffer* buffer_escritura = recibir_buffer(*socket_del_worker);
+            int query_id_escritura = extraer_int_buffer(buffer_escritura);
+            char* nombre_file_escritura = extraer_string_buffer(buffer_escritura);
+            char* tag_escritura = extraer_string_buffer(buffer_escritura);
+            int numero_bloque_logico = extraer_int_buffer(buffer_escritura);
+            void* data_a_escribir = extraer_buffer(buffer_escritura);
+
+            char* ruta = construir_ruta(path_files_dir, nombre_file_escritura);
+            ruta = construir_ruta(ruta, tag_escritura);
+            char* ruta_meta = string_duplicate(ruta);
+            ruta_meta = construir_ruta(ruta_meta, "metadata.config");
+            t_config* config_meta = config_create(ruta_meta);
+            char* estado = config_get_string_value(config_meta, "ESTADO");
+            if (strcmp(estado, "COMMITED") == 0) {
+                log_warning(log_storage, "No se puede escribir en un File:Tag en estado COMMITED");
+                enviar_respuesta_a_worker("File:Tag en estado COMMITED", socket_del_worker, ESCRITURA_BLOQUE);
+            }else{
+                char* ruta_bloque_logico_especifico = string_duplicate(ruta);
+                if(strlen(string_itoa(numero_bloque_logico)) < 6){
+                    char* numero_bloque_formateado = string_repeat('0', 6 - strlen(string_itoa(numero_bloque_logico)));
+                    string_append(&numero_bloque_formateado, string_itoa(numero_bloque_logico));
+                    string_append(&numero_bloque_formateado, ".dat");
+                    ruta_bloque_logico_especifico = construir_ruta(ruta_bloque_logico_especifico, numero_bloque_formateado);
+                    free(numero_bloque_formateado);
+                }
+                else{
+                    ruta_bloque_logico_especifico = construir_ruta(ruta_bloque_logico_especifico, string_itoa(numero_bloque_logico));
+                }
+                struct stat st_1;
+                if (stat(ruta_bloque_logico_especifico, &st_1) == -1) {
+                    log_warning(log_storage, "El bloque lógico %d no está asignado en %s:%s", numero_bloque_logico, nombre_file_escritura, tag_escritura);
+                    enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, ESCRITURA_BLOQUE);
+                } else {
+                    char** bloques_fisicos_asignados = config_get_array_value(config_meta, "BLOQUES_FISICOS_ASIGNADOS");
+                    char* bloque_fisico_asignado = bloques_fisicos_asignados[numero_bloque_logico];
+                    if(strlen(bloque_fisico_asignado) < 4){
+                        char* bloque_fisico_formateado = string_repeat('0', 10 - strlen(bloque_fisico_asignado));
+                        string_append(&bloque_fisico_formateado, "block");
+                        string_append(&bloque_fisico_formateado, bloque_fisico_asignado);
+                        string_append(&bloque_fisico_formateado, ".dat");
+                        bloque_fisico_asignado = string_duplicate(bloque_fisico_formateado);
+                        free(bloque_fisico_formateado);
+                    }else{
+                        char* bloque_fisico_formateado = string_duplicate(bloque_fisico_asignado);
+                        string_append(&bloque_fisico_formateado, "block");
+                        string_append(&bloque_fisico_formateado, bloque_fisico_asignado);
+                        string_append(&bloque_fisico_formateado, ".dat");
+                        bloque_fisico_asignado = string_duplicate(bloque_fisico_formateado);
+                        free(bloque_fisico_formateado);
+                    }
+                    struct stat st_2;
+                    if(stat(bloque_fisico_asignado, &st_2) >=2){//el bloque fisico esta linkeado a si mismo y a un bloque logico mas, entonces debo buscar un bloque fisico libre en el bitmap
+                        int nuevo_bloque_fisico_index = buscar_primer_bit_libre(global_bitmap);
+                        bitarray_set_bit(global_bitmap, nuevo_bloque_fisico_index);
+                        char* nuevo_bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
+                        char* nuevo_bloque_fisico_formateado = string_repeat('0', 4 - strlen(string_itoa(nuevo_bloque_fisico_index)));
+                        string_append(&nuevo_bloque_fisico_formateado, string_itoa(nuevo_bloque_fisico_index));
+                        string_append(&nuevo_bloque_fisico_formateado, ".dat");
+                        string_append(&nuevo_bloque_fisico_path, nuevo_bloque_fisico_formateado);
+                        free(nuevo_bloque_fisico_formateado);
+                        FILE* archivo_nuevo_bloque_fisico = fopen(nuevo_bloque_fisico_path, "r+");
+                        if (archivo_nuevo_bloque_fisico == NULL) {
+                            log_error(log_storage, "No se pudo abrir el bloque físico %s para escritura", bloque_fisico_asignado);
+                            enviar_respuesta_a_worker("Error al abrir bloque físico", socket_del_worker, ESCRITURA_BLOQUE);
+                        } else {
+                            fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
+                            fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
+                            fflush(archivo_nuevo_bloque_fisico);
+                            fclose(archivo_nuevo_bloque_fisico);
+                            log_info(log_storage, "Bloque lógico %d de %s:%s escrito correctamente en bloque físico %s", numero_bloque_logico, nombre_file_escritura, tag_escritura, bloque_fisico_asignado);
+                            enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
+                        }
+                    }else{//escribo directo en el bloque asignado
+                        FILE* archivo_bloque_fisico = fopen(bloque_fisico_asignado, "r+");
+                        if (archivo_bloque_fisico == NULL) {
+                            log_error(log_storage, "No se pudo abrir el bloque físico %s para escritura", bloque_fisico_asignado);
+                            enviar_respuesta_a_worker("Error al abrir bloque físico", socket_del_worker, ESCRITURA_BLOQUE);
+                        } else {
+                            fseek(archivo_bloque_fisico, 0, SEEK_SET);
+                            fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_bloque_fisico);
+                            fflush(archivo_bloque_fisico);
+                            fclose(archivo_bloque_fisico);
+                            log_info(log_storage, "Bloque lógico %d de %s:%s escrito correctamente en bloque físico %s", numero_bloque_logico, nombre_file_escritura, tag_escritura, bloque_fisico_asignado);
+                            enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
+                        }
+                    }
+                }
+                free(ruta_bloque_logico_especifico);
+            }
+            config_save(config_meta);
+            config_destroy(config_meta);
+            free(ruta_meta);
+            
+
             break;
         case LECTURA_BLOQUE:
             break;
@@ -240,6 +335,14 @@ void inicializar_superblock(char* ruta_superblock) {
         }
 }
 
+int buscar_primer_bit_libre(t_bitarray* bitarray) {
+    for (size_t i = 0; i < bitarray_get_max_bit(bitarray); i++) {
+        if (!bitarray_test_bit(bitarray, i)) {
+            return i; // Retorna la posición del primer bit en 0
+        }
+    }
+    return -1; // No se encontró ningún bit en 0
+}
 
 void inicializar_bitmap(char* ruta_bitMap) {
     FILE* archivo_bitmap = fopen(ruta_bitMap, "rb+");
