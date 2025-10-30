@@ -1,6 +1,13 @@
 #ifndef MASTER_H
 #define MASTER_H
+
+// 🔧 FIX: conflicto readline.h vs commons/string.h
+#define _READLINE_READLINE_H
+#define _READLINE_HISTORY_H
+#define _READLINE_H_
+
 #include "../../utils/src/utils/utils.h"
+
 
 typedef enum{
     READY,

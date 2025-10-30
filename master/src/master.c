@@ -1,33 +1,55 @@
 #include "./master.h"
 
+/*──────────────────────────────────────────
+ *          PROTOTIPOS INTERNOS
+ *──────────────────────────────────────────*/
+void planificador_corto_plazo(void);
+void asignar_query_a_worker(t_query* q, t_worker* w);
+t_worker* pop_worker_libre(void);
+void manejar_conexiones_entrantes(void);
+void comunicacion_con_query_control(int* socket_qc);
+void comunicacion_con_worker(int* socket_w);
 
-
-/* ────────────────────────────────
-   Globals
-   ──────────────────────────────── */
+/*──────────────────────────────────────────
+ *          VARIABLES GLOBALES
+ *──────────────────────────────────────────*/
 int pid_query = 0;
 int fd_master = -1;
+bool finalizar_master = false;
 
 /* ────────────────────────────────
    Planificador 
    ──────────────────────────────── */
-static void planificador_corto_plazo(void){
-    while(1){
-        // Espera a que haya una query READY y un worker libre.
+   static void planificador_corto_plazo(void){
+    while(!finalizar_master){
         sem_wait(&sem_query_ready);
         sem_wait(&sem_worker_disponible);
 
-        // Tomo una query de READY
         pthread_mutex_lock(&mutex_cola_ready);
-        t_query* q = queue_pop(cola_ready);
+        t_query* q = NULL;
+
+        if(strcmp(ALGORITMO_PLANIFICACION,"FIFO")==0){
+            q = queue_pop(cola_ready);
+        } else if(strcmp(ALGORITMO_PLANIFICACION,"PRIORIDADES")==0){
+            // búsqueda de menor número de prioridad
+            if(!queue_is_empty(cola_ready)){
+                int min_index = 0;
+                int min_priority = ((t_query*)queue_peek(cola_ready))->prioridad;
+                for(int i=0;i<queue_size(cola_ready);i++){
+                    t_query* aux = list_get(cola_ready->elements,i);
+                    if(aux->prioridad < min_priority){
+                        min_priority = aux->prioridad;
+                        min_index = i;
+                    }
+                }
+                q = list_remove(cola_ready->elements,min_index);
+            }
+        }
         pthread_mutex_unlock(&mutex_cola_ready);
 
-        // Tomo un worker libre
         t_worker* w = pop_worker_libre();
-
-        if (!q || !w){
-            // Defensa: si saqué un worker pero no hay query, lo devuelvo
-            if (w){
+        if(!q || !w){
+            if(w){
                 pthread_mutex_lock(&mutex_workers_libres);
                 queue_push(cola_workers_libres, w);
                 pthread_mutex_unlock(&mutex_workers_libres);
@@ -36,108 +58,85 @@ static void planificador_corto_plazo(void){
             continue;
         }
 
-        asignar_query_a_worker(q, w);
-        log_info(log_master, "Se va a ejecutar una query! ID: %d", q->id);
+        asignar_query_a_worker(q,w);
+        log_info(log_master,"Se va a ejecutar una query! ID: %d",q->id);
     }
 }
 
 /* ────────────────────────────────
    Asignación READY → EXEC
    ──────────────────────────────── */
-static void asignar_query_a_worker(t_query* q, t_worker* w){
-    // Estado interno
+   static void asignar_query_a_worker(t_query* q, t_worker* w){
     q->estado = EXEC;
     w->id_query = q->id;
     w->libre = false;
 
     pthread_mutex_lock(&mutex_cola_exec);
-    queue_push(cola_exec, q);
+    queue_push(cola_exec,q);
     pthread_mutex_unlock(&mutex_cola_exec);
 
-    // Log requerido por enunciado
-    log_info(log_master, "## Se envía la Query %d al Worker %d", q->id, w->id);
+    log_info(log_master,"## Se envía la Query %d (%d) al Worker %d",q->id,q->prioridad,w->id);
 
-    // Enviar al worker inicio de ejecución (ajustá OPCODE y payload a tu protocolo)
-    t_buffer* buffer_query_en_worker = crear_buffer();
-    cargar_int_al_buff(buffer_query_en_worker, q->id);
-    cargar_string_al_buff(buffer_query_en_worker, q->path);
-    cargar_int_al_buff(buffer_query_en_worker, q->pc); // reservado para reanudación
-
-    t_paquete* paquete_query_en_worker =
-        crear_super_paquete(MASTER_INICIA_QUERY_EN_WORKER, buffer_query_en_worker);
-
-    enviar_paquete(paquete_query_en_worker, w->socket_worker);
-
-    eliminar_paquete(paquete_query_en_worker);
+    t_buffer* buffer = crear_buffer();
+    cargar_int_al_buff(buffer,q->id);
+    cargar_string_al_buff(buffer,q->path);
+    cargar_int_al_buff(buffer,q->pc);
+    t_paquete* paquete = crear_super_paquete(MASTER_INICIA_QUERY_EN_WORKER,buffer);
+    enviar_paquete(paquete,w->socket_worker);
+    eliminar_paquete(paquete);
 }
 
 /* ────────────────────────────────
-   Workers: crear y marcar libre
+   FUNCIONES DE ESTRUCTURAS
    ──────────────────────────────── */
-t_worker* crear_estructura_worker(int id_worker, int socket_worker){
-    t_worker* new_worker = malloc(sizeof(t_worker));
-    new_worker->id = id_worker;
-    new_worker->socket_worker = socket_worker;
-    new_worker->id_query = -1;
-    new_worker->libre = true;
+    t_worker* crear_estructura_worker(int id_worker,int socket_worker){
+    t_worker* w = malloc(sizeof(t_worker));
+    w->id = id_worker;
+    w->socket_worker = socket_worker;
+    w->id_query = -1;
+    w->libre = true;
 
     pthread_mutex_lock(&mutex_lista_workers);
-    list_add(lista_workers, new_worker);
+    list_add(lista_workers,w);
     pthread_mutex_unlock(&mutex_lista_workers);
 
-    // Agregar a pool de libres y señalizar disponibilidad
     pthread_mutex_lock(&mutex_workers_libres);
-    queue_push(cola_workers_libres, new_worker);
+    queue_push(cola_workers_libres,w);
     pthread_mutex_unlock(&mutex_workers_libres);
     sem_post(&sem_worker_disponible);
 
-    return new_worker;
+    return w;
 }
 
 /* ────────────────────────────────
    Queries: crear y encolar en READY
    ──────────────────────────────── */
-t_query* crear_estructura_query(const char* path, int prioridad, int socket_qc){
-    t_query* new_query = malloc(sizeof(t_query));
-
+   t_query* crear_estructura_query(const char* path,int prioridad,int socket_qc){
+    t_query* q = malloc(sizeof(t_query));
     pthread_mutex_lock(&mutex_pid_query);
-    new_query->id = pid_query++;              // inicia en 0, autoincremental
+    q->id = pid_query++;
     pthread_mutex_unlock(&mutex_pid_query);
-
-    strncpy(new_query->path, path, sizeof(new_query->path)-1);
-    new_query->path[sizeof(new_query->path)-1] = '\0';
-    new_query->prioridad = prioridad;
-    new_query->estado = READY;
-    new_query->socket_qc = socket_qc;
-    new_query->pc = 0;
+    strncpy(q->path,path,sizeof(q->path)-1);
+    q->path[sizeof(q->path)-1]='\0';
+    q->prioridad = prioridad;
+    q->estado = READY;
+    q->socket_qc = socket_qc;
+    q->pc = 0;
 
     pthread_mutex_lock(&mutex_lista_querys);
-    list_add(lista_querys, new_query);
+    list_add(lista_querys,q);
     pthread_mutex_unlock(&mutex_lista_querys);
-
-    log_info(log_master, "Nuevo Query Creado, ID: %d, path: %s, prio: %d",
-             new_query->id, new_query->path, new_query->prioridad);
-
-    return new_query;
+    return q;
 }
 
-void push_ready(t_query* query){
-    query->estado = READY;
+void push_ready(t_query* q){
+    q->estado = READY;
     pthread_mutex_lock(&mutex_cola_ready);
-    queue_push(cola_ready, query);
+    queue_push(cola_ready,q);
     pthread_mutex_unlock(&mutex_cola_ready);
     sem_post(&sem_query_ready);
 }
 
-void push_exec(t_query* query){
-    pthread_mutex_lock(&mutex_cola_exec);
-    queue_push(cola_exec, query);
-    pthread_mutex_unlock(&mutex_cola_exec);
-}
-
-/* ────────────────────────────────
-   Pool de workers libres
-   ──────────────────────────────── */
 static t_worker* pop_worker_libre(void){
     pthread_mutex_lock(&mutex_workers_libres);
     t_worker* w = queue_pop(cola_workers_libres);
@@ -145,30 +144,157 @@ static t_worker* pop_worker_libre(void){
     return w;
 }
 
+/*──────────────────────────────────────────
+ *          AGING
+ *──────────────────────────────────────────*/
+static void aging_ready(void){
+    while(!finalizar_master && TIEMPO_AGING>0){
+        usleep(TIEMPO_AGING*1000);
+        pthread_mutex_lock(&mutex_cola_ready);
+        for(int i=0;i<queue_size(cola_ready);i++){
+            t_query* q = list_get(cola_ready->elements,i);
+            if(q->prioridad>0){
+                int anterior = q->prioridad;
+                q->prioridad--;
+                log_info(log_master,"## %d Cambio de prioridad: %d - %d",q->id,anterior,q->prioridad);
+            }
+        }
+        pthread_mutex_unlock(&mutex_cola_ready);
+    }
+}
+
+/* ────────────────────────────────
+   Globals auxiliares para búsquedas
+   ──────────────────────────────── */
+   static int global_socket_qc_busqueda;
+   static int global_socket_worker_busqueda;
+   static int global_id_query_busqueda;
+
+/* ────────────────────────────────
+   Funciones auxiliares para list_find
+   ──────────────────────────────── */
+   bool match_qc_by_socket(void* element) {
+    t_query* q = (t_query*) element;
+    return q->socket_qc == global_socket_qc_busqueda;
+    }
+
+    bool match_worker_by_socket(void* element) {
+        t_worker* w = (t_worker*) element;
+        return w->socket_worker == global_socket_worker_busqueda;
+    }
+
+    bool match_query_by_id(void* element) {
+        t_query* q = (t_query*) element;
+        return q->id == global_id_query_busqueda;
+    }
+
+
 /* ────────────────────────────────
    Comunicación con QC / Worker
    ──────────────────────────────── */
-static void comunicacion_con_query_control(int* socket_qc){
-    bool key = true;
-    int socket_query_control = *(int*)socket_qc;
-    while (key) {
-        op_code cod_op_qc = recibir_operacion(socket_query_control);
-        log_info(log_master, "Codigo de operacion QUERY_CONTROL: %d", cod_op_qc);
-        switch (cod_op_qc) {
-        default:
-            log_warning(log_master, "Operacion desconocida de QC: %d", cod_op_qc);
-            key = false;
+
+   void manejar_desconexion_worker(int socket_worker) {
+    pthread_mutex_lock(&mutex_lista_workers);
+    for (int i = 0; i < list_size(lista_workers); i++) {
+        t_worker* w = list_get(lista_workers, i);
+        if (w->socket_worker == socket_worker) {
+            log_info(log_master,
+                     "## Se desconecta el Worker %d - Se finaliza la Query %d - Cantidad total de Workers: %d",
+                     w->id, w->id_query, list_size(lista_workers));
+            w->libre = false;
+            break;
         }
+    }
+    pthread_mutex_unlock(&mutex_lista_workers);
+}
+
+   static void comunicacion_con_query_control(int* socket_qc){
+    int sock_qc = *(int*)socket_qc;
+    global_socket_qc_busqueda = sock_qc;
+    bool conectado = true;
+    while(conectado){
+        op_code cod = recibir_operacion(sock_qc);
+        if(cod == -1){
+            // desconexión
+            pthread_mutex_lock(&mutex_lista_querys);
+            t_query* q = list_find(lista_querys, match_qc_by_socket);
+            pthread_mutex_unlock(&mutex_lista_querys);
+            if(q){
+                log_info(log_master,"## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
+                         q->id,q->prioridad,list_size(lista_workers));
+                q->estado = EXIT;
+            }
+            conectado = false;
+            close(sock_qc);
+            break;
+        }
+        log_warning(log_master,"Operacion QC desconocida: %d",cod);
     }
 }
 
 static void comunicacion_con_worker(int* socket_w){
+    int sock_w = *(int*)socket_w;
+    global_socket_worker_busqueda = sock_w;
     bool key = true;
-    int socket_worker = *(int*)socket_w;
     while (key) {
-        op_code cod_op_w = recibir_operacion(socket_worker);
+        op_code cod_op_w = recibir_operacion(sock_w);
+        if (cod_op_w == -1) {
+            manejar_desconexion_worker(sock_w);
+            close(sock_w);
+            break;
+        }
+
         log_info(log_master, "Codigo de operacion WORKER: %d", cod_op_w);
+
+        t_worker* w = list_find(lista_workers, match_worker_by_socket);
+
         switch (cod_op_w) {
+        case WORKER_ENVIA_LECTURA: {
+            t_buffer* b = recibir_buffer(sock_w);
+            int qid = extraer_int_buffer(b);
+            char* file = extraer_string_buffer(b);
+            char* tag  = extraer_string_buffer(b);
+            char* contenido = extraer_string_buffer(b);
+            free(b);
+
+            global_id_query_busqueda = qid;
+            t_query* q = list_find(lista_querys, match_query_by_id);
+            if (q && w) {
+                log_info(log_master,
+                         "## Se envía un mensaje de lectura de la Query %d en el Worker %d al Query Control",
+                         q->id, w->id);
+
+                t_buffer* bsend = crear_buffer();
+                cargar_string_al_buff(bsend, contenido);
+                t_paquete* p = crear_super_paquete(QC_MSG_READ, bsend);
+                enviar_paquete(p, q->socket_qc);
+                eliminar_paquete(p);
+            }
+
+            free(file);
+            free(tag);
+            free(contenido);
+        } break;
+
+        case WORKER_FIN_QUERY: {
+            t_buffer* b = recibir_buffer(sock_w);
+            int qid = extraer_int_buffer(b);
+            free(b);
+
+            global_id_query_busqueda = qid;
+            t_query* q = list_find(lista_querys, match_query_by_id);
+            if (q && w) {
+                log_info(log_master, "## Se terminó la Query %d en el Worker %d", q->id, w->id);
+
+                t_buffer* bfin = crear_buffer();
+                cargar_string_al_buff(bfin, "OK");
+                t_paquete* p = crear_super_paquete(QC_MSG_FIN, bfin);
+                enviar_paquete(p, q->socket_qc);
+                eliminar_paquete(p);
+                q->estado = EXIT;
+            }
+        } break;
+
         default:
             log_warning(log_master, "Operacion desconocida de Worker: %d", cod_op_w);
             key = false;
@@ -176,94 +302,62 @@ static void comunicacion_con_worker(int* socket_w){
     }
 }
 
-/* ────────────────────────────────
-   Aceptar conexiones y handshake
-   ──────────────────────────────── */
-static void manejar_conexiones_entrantes(void) {
-    while (1) {
-        log_info(log_master, "Esperando conexión de clientes...");
-        int* socket_cliente = malloc(sizeof(int));
-        if (!socket_cliente) exit(EXIT_FAILURE);
+/*──────────────────────────────────────────
+ *          MANEJO DE CONEXIONES
+ *──────────────────────────────────────────*/
 
-        *socket_cliente = accept(fd_master, NULL, NULL);
-        if (*socket_cliente < 0) {
-            log_info(log_master, "socket recibido invalido: %d", *socket_cliente);
-            free(socket_cliente);
-            continue;
-        }
-
-        log_info(log_master, "Conexión establecida. Socket: %d", *socket_cliente);
-
-        // Handshake identificador
-        op_code cod_operacion = recibir_operacion(*socket_cliente);
-        log_info(log_master, "Operacion modulo recibido : %d", cod_operacion);
-
-        switch (cod_operacion) {
-
-        case HANDSHAKE_MASTER_QUERY_CONTROL: {
-            t_buffer* buf = recibir_buffer(*socket_cliente);
-            char* path_query = extraer_string_buffer(buf);
-            int prioridad    = extraer_int_buffer(buf);
-            free(buf);
-
-            t_query* nueva = crear_estructura_query(path_query, prioridad, *socket_cliente);
-
-            // Cantidad de workers conectados (multiprocesamiento)
-            pthread_mutex_lock(&mutex_lista_workers);
-            int cant_workers = list_size(lista_workers);
-            pthread_mutex_unlock(&mutex_lista_workers);
-
-            log_info(log_master,
-                "## Se conecta un Query Control para ejecutar la Query %s con prioridad %d "
-                "- Id asignado: %d. Nivel multiprocesamiento %d",
-                path_query, prioridad, nueva->id, cant_workers);
-
-            push_ready(nueva);
-
-            t_buffer* b = crear_buffer();
-            cargar_string_al_buff(b, "QUERY_RECIBIDA");
-            t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL, b);
-            enviar_paquete(p, *socket_cliente);
-            eliminar_paquete(p);
-
-
-            pthread_t hilo_qc;
-            pthread_create(&hilo_qc, NULL, (void*)comunicacion_con_query_control, socket_cliente);
-            pthread_detach(hilo_qc);
-        } break;
-
-        case HANDSHAKE_MASTER_WORKER: {
-            t_buffer* buf = recibir_buffer(*socket_cliente);
-            int worker_id = extraer_int_buffer(buf);
-            free(buf);
-
-            t_worker* w = crear_estructura_worker(worker_id, *socket_cliente);
-            (void)w; // evita warning si todavía no lo usás
-
-            pthread_mutex_lock(&mutex_lista_workers);
-            int cant_workers = list_size(lista_workers);
-            pthread_mutex_unlock(&mutex_lista_workers);
-
-            log_info(log_master, "## Se conecta el Worker %d - Cantidad total de Workers: %d",
-                     worker_id, cant_workers);
-
-            // ACK opcional
-            t_buffer* b = crear_buffer();
-            cargar_string_al_buff(b, "WORKER_OK");
-            t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_WORKER, b);
-            enviar_paquete(p, *socket_cliente);
-            eliminar_paquete(p);
-
-            pthread_t hilo_worker;
-            pthread_create(&hilo_worker, NULL, (void*)comunicacion_con_worker, socket_cliente);
-            pthread_detach(hilo_worker);
-        } break;
-
-        default:
-            log_warning(log_master, "Handshake desconocido. Cerrando conexión.");
-            close(*socket_cliente);
-            free(socket_cliente);
-            break;
+ static void manejar_conexiones_entrantes(void){
+    while(!finalizar_master){
+        int* sock_cliente = malloc(sizeof(int));
+        *sock_cliente = accept(fd_master,NULL,NULL);
+        if(*sock_cliente<0){ free(sock_cliente); continue; }
+        op_code cod = recibir_operacion(*sock_cliente);
+        switch(cod){
+            case HANDSHAKE_MASTER_QUERY_CONTROL:{
+                t_buffer* b = recibir_buffer(*sock_cliente);
+                char* path = extraer_string_buffer(b);
+                int prio = extraer_int_buffer(b);
+                free(b);
+                t_query* q = crear_estructura_query(path,prio,*sock_cliente);
+                pthread_mutex_lock(&mutex_lista_workers);
+                int cant = list_size(lista_workers);
+                pthread_mutex_unlock(&mutex_lista_workers);
+                log_info(log_master,"## Se conecta un Query Control para ejecutar la Query %s con prioridad %d - Id asignado: %d. Nivel multiprocesamiento %d",
+                         path,prio,q->id,cant);
+                push_ready(q);
+                t_buffer* br = crear_buffer();
+                cargar_string_al_buff(br,"QUERY_RECIBIDA");
+                t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL,br);
+                enviar_paquete(p,*sock_cliente);
+                eliminar_paquete(p);
+                pthread_t th;
+                pthread_create(&th,NULL,(void*)comunicacion_con_query_control,sock_cliente);
+                pthread_detach(th);
+            } break;
+            case HANDSHAKE_MASTER_WORKER:{
+                t_buffer* b = recibir_buffer(*sock_cliente);
+                int id = extraer_int_buffer(b);
+                free(b);
+                t_worker* w = crear_estructura_worker(id,*sock_cliente);
+                (void)w;
+                pthread_mutex_lock(&mutex_lista_workers);
+                int cant = list_size(lista_workers);
+                pthread_mutex_unlock(&mutex_lista_workers);
+                log_info(log_master,"## Se conecta el Worker %d - Cantidad total de Workers: %d",id,cant);
+                t_buffer* br = crear_buffer();
+                cargar_string_al_buff(br,"WORKER_OK");
+                t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_WORKER,br);
+                enviar_paquete(p,*sock_cliente);
+                eliminar_paquete(p);
+                pthread_t th;
+                pthread_create(&th,NULL,(void*)comunicacion_con_worker,sock_cliente);
+                pthread_detach(th);
+            } break;
+            default:
+                log_warning(log_master,"Handshake desconocido.");
+                close(*sock_cliente);
+                free(sock_cliente);
+                break;
         }
     }
 }
@@ -271,71 +365,63 @@ static void manejar_conexiones_entrantes(void) {
 /* ────────────────────────────────
    INICIALIZACIÓN: colas, listas, sync, config
    ──────────────────────────────── */
-void iniciar_colas(void){
+   void iniciar_colas(void){
     cola_ready = queue_create();
-    cola_exec  = queue_create();
-    cola_exit  = queue_create();
+    cola_exec = queue_create();
+    cola_exit = queue_create();
     cola_workers_libres = queue_create();
 }
 
 void iniciar_listas(void){
-    lista_querys  = list_create();
+    lista_querys = list_create();
     lista_workers = list_create();
 }
 
 void iniciar_mutex(void){
-    pthread_mutex_init(&mutex_pid_query, NULL);
-    pthread_mutex_init(&mutex_cola_ready, NULL);
-    pthread_mutex_init(&mutex_cola_exec, NULL);
-    pthread_mutex_init(&mutex_cola_exit, NULL);
-    pthread_mutex_init(&mutex_lista_querys, NULL);
-    pthread_mutex_init(&mutex_lista_workers, NULL);
-    pthread_mutex_init(&mutex_workers_libres, NULL);
+    pthread_mutex_init(&mutex_pid_query,NULL);
+    pthread_mutex_init(&mutex_cola_ready,NULL);
+    pthread_mutex_init(&mutex_cola_exec,NULL);
+    pthread_mutex_init(&mutex_cola_exit,NULL);
+    pthread_mutex_init(&mutex_lista_querys,NULL);
+    pthread_mutex_init(&mutex_lista_workers,NULL);
+    pthread_mutex_init(&mutex_workers_libres,NULL);
 }
 
 void iniciar_sem(void){
-    sem_init(&sem_query_ready,       0, 0);
-    sem_init(&sem_worker_disponible, 0, 0);
+    sem_init(&sem_query_ready,0,0);
+    sem_init(&sem_worker_disponible,0,0);
 }
 
-void iniciar_config_master(char* ruta_config){
-    config_master = config_create(ruta_config);
-    if(!config_master){
-        printf("No se pudo encontrar la config\n");
-        exit(EXIT_FAILURE);
-    }
-    PUERTO_ESCUCHA         = config_get_string_value(config_master, "PUERTO_ESCUCHA"); // char*
-    ALGORITMO_PLANIFICACION = config_get_string_value(config_master, "ALGORITMO_PLANIFICACION");
-    TIEMPO_AGING            = config_get_int_value(config_master, "TIEMPO_AGING");
+void iniciar_config_master(char* path){
+    config_master = config_create(path);
+    if(!config_master){printf("No se pudo abrir config\n"); exit(EXIT_FAILURE);}
+    PUERTO_ESCUCHA = config_get_string_value(config_master,"PUERTO_ESCUCHA");
+    ALGORITMO_PLANIFICACION = config_get_string_value(config_master,"ALGORITMO_PLANIFICACION");
+    TIEMPO_AGING = config_get_int_value(config_master,"TIEMPO_AGING");
 }
 
-void inicializar_master(char* config){
-    log_master = iniciar_logger("master.log", "MASTER", LOG_LEVEL_INFO);
-    iniciar_config_master(config);
+void inicializar_master(char* path){
+    log_master = iniciar_logger("master.log","MASTER",LOG_LEVEL_INFO);
+    iniciar_config_master(path);
     iniciar_mutex();
     iniciar_colas();
     iniciar_listas();
     iniciar_sem();
 }
 
-/* ────────────────────────────────
-   main
-   ──────────────────────────────── */
-int main(int argc, char* argv[]) {
+/*──────────────────────────────────────────
+ *          MAIN
+ *──────────────────────────────────────────*/
+int main(int argc,char* argv[]){
     inicializar_master(argv[1]);
-    log_info(log_master, "Iniciando Master");
-
-    fd_master = iniciar_servidor(PUERTO_ESCUCHA, log_master, "SERVIDOR MASTER!!");
-
-    // Conexiones entrantes en hilo aparte
-    pthread_t th_conex;
-    pthread_create(&th_conex, NULL, (void*)manejar_conexiones_entrantes, NULL);
+    log_info(log_master,"Iniciando Master");
+    fd_master = iniciar_servidor(PUERTO_ESCUCHA,log_master,"SERVIDOR MASTER");
+    pthread_t th_conex, th_plan, th_aging;
+    pthread_create(&th_conex,NULL,(void*)manejar_conexiones_entrantes,NULL);
     pthread_detach(th_conex);
-
-    // Planificador en hilo dedicado
-    pthread_t th_pcp;
-    pthread_create(&th_pcp, NULL, (void*)planificador_corto_plazo, NULL);
-    pthread_join(th_pcp, NULL);
-
+    pthread_create(&th_plan,NULL,(void*)planificador_corto_plazo,NULL);
+    pthread_create(&th_aging,NULL,(void*)aging_ready,NULL);
+    pthread_join(th_plan,NULL);
+    pthread_join(th_aging,NULL);
     return 0;
 }

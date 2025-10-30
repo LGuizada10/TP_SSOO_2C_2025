@@ -14,7 +14,7 @@
 #include<string.h>
 #include<assert.h>
 #include<commons/config.h>
-#include<readline/readline.h>
+// #include<readline/readline.h>
 #include<pthread.h>
 #include<commons/collections/queue.h>
 #include<semaphore.h>
@@ -32,6 +32,8 @@ typedef enum
     PLANIFICAR_QUERY,
     HANDSHAKE_MASTER_QUERY_CONTROL,
     // MASTER - WORKER
+    WORKER_FIN_QUERY,
+    WORKER_ENVIA_LECTURA,
     HANDSHAKE_MASTER_WORKER,
     MASTER_INICIA_QUERY_EN_WORKER,
     // .....
