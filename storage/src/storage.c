@@ -144,23 +144,44 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             free(src_tag_commit);
             break;
         case ESCRITURA_BLOQUE:
-            //FALTAN CASOS DE ERRORES Y TESTEAR
             t_buffer* buffer_escritura = recibir_buffer(*socket_del_worker);
             int query_id_escritura = extraer_int_buffer(buffer_escritura);
             char* nombre_file_escritura = extraer_string_buffer(buffer_escritura);
             char* tag_escritura = extraer_string_buffer(buffer_escritura);
             int numero_bloque_logico = extraer_int_buffer(buffer_escritura);
             void* data_a_escribir = extraer_buffer(buffer_escritura);
-
+            struct stat st_0;
             char* ruta = construir_ruta(path_files_dir, nombre_file_escritura);
+            if(stat(ruta, &st_0) == -1){
+                log_warning(log_storage, "El File %s no existe", nombre_file_escritura);
+                enviar_respuesta_a_worker("File inexistente", socket_del_worker, ESCRITURA_BLOQUE);
+                break;
+            }
             ruta = construir_ruta(ruta, tag_escritura);
+            if(stat(ruta, &st_0) == -1){
+                log_warning(log_storage, "El Tag %s no existe en el File %s", tag_escritura, nombre_file_escritura);
+                enviar_respuesta_a_worker("Tag inexistente", socket_del_worker, ESCRITURA_BLOQUE);
+                break;
+            }
             char* ruta_meta = string_duplicate(ruta);
             ruta_meta = construir_ruta(ruta_meta, "metadata.config");
             t_config* config_meta = config_create(ruta_meta);
             char* estado = config_get_string_value(config_meta, "ESTADO");
+            char** bloques_asignados = config_get_array_value(config_meta, "BLOQUES");
+            t_list* lista_bloques = list_create();
+            for (int i = 0; bloques_asignados[i] != NULL; i++) {
+                list_add(lista_bloques, strdup(bloques_asignados[i])); // strdup para copiar el string a la lista
+            }
+            if(numero_bloque_logico >= list_size(lista_bloques)){
+                log_warning(log_storage, "El bloque lógico %d no está asignado en %s:%s, escritura fuera de limite", numero_bloque_logico, nombre_file_escritura, tag_escritura);
+                enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, ESCRITURA_BLOQUE);
+                list_destroy_and_destroy_elements(lista_bloques, free);
+                break;
+            }
             if (strcmp(estado, "COMMITED") == 0) {
                 log_warning(log_storage, "No se puede escribir en un File:Tag en estado COMMITED");
                 enviar_respuesta_a_worker("File:Tag en estado COMMITED", socket_del_worker, ESCRITURA_BLOQUE);
+                break;
             }else{
                 char* ruta_bloque_logico_especifico = string_duplicate(ruta);
                 if(strlen(string_itoa(numero_bloque_logico)) < 6){
@@ -177,6 +198,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
                 if (stat(ruta_bloque_logico_especifico, &st_1) == -1) {
                     log_warning(log_storage, "El bloque lógico %d no está asignado en %s:%s", numero_bloque_logico, nombre_file_escritura, tag_escritura);
                     enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, ESCRITURA_BLOQUE);
+                    break;
                 } else {
                     char** bloques_fisicos_asignados = config_get_array_value(config_meta, "BLOQUES_FISICOS_ASIGNADOS");
                     char* bloque_fisico_asignado = bloques_fisicos_asignados[numero_bloque_logico];
@@ -198,6 +220,11 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
                     struct stat st_2;
                     if(stat(bloque_fisico_asignado, &st_2) >=2){//el bloque fisico esta linkeado a si mismo y a un bloque logico mas, entonces debo buscar un bloque fisico libre en el bitmap
                         int nuevo_bloque_fisico_index = buscar_primer_bit_libre(global_bitmap);
+                        if(nuevo_bloque_fisico_index == -1){
+                            log_error(log_storage, "No hay bloques físicos libres disponibles en el bitmap");
+                            enviar_respuesta_a_worker("No hay bloques físicos libres", socket_del_worker, ESCRITURA_BLOQUE);
+                            break;
+                        }
                         bitarray_set_bit(global_bitmap, nuevo_bloque_fisico_index);
                         char* nuevo_bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
                         char* nuevo_bloque_fisico_formateado = string_repeat('0', 4 - strlen(string_itoa(nuevo_bloque_fisico_index)));
@@ -209,6 +236,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
                         if (archivo_nuevo_bloque_fisico == NULL) {
                             log_error(log_storage, "No se pudo abrir el bloque físico %s para escritura", bloque_fisico_asignado);
                             enviar_respuesta_a_worker("Error al abrir bloque físico", socket_del_worker, ESCRITURA_BLOQUE);
+                            break;
                         } else {
                             fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
                             fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
