@@ -184,6 +184,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
                 break;
             }else{
                 char* ruta_bloque_logico_especifico = string_duplicate(ruta);
+                ruta_bloque_logico_especifico = construir_ruta(ruta_bloque_logico_especifico, "logical_blocks");
                 if(strlen(string_itoa(numero_bloque_logico)) < 6){
                     char* numero_bloque_formateado = string_repeat('0', 6 - strlen(string_itoa(numero_bloque_logico)));
                     string_append(&numero_bloque_formateado, string_itoa(numero_bloque_logico));
@@ -269,6 +270,58 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
 
             break;
         case LECTURA_BLOQUE:
+            /*
+            Dado un File:Tag y número de bloque lógico,
+            la operación de lectura obtendrá y devolverá
+            el contenido del mismo.
+            */
+            t_buffer* buffer_lectura = recibir_buffer(*socket_del_worker);
+            int query_id_lectura = extraer_int_buffer(buffer_lectura);
+            char* nombre_file_lectura = extraer_string_buffer(buffer_lectura);
+            char* tag_lectura = extraer_string_buffer(buffer_lectura);
+            int numero_bloque_logico_lectura = extraer_int_buffer(buffer_lectura);
+            struct stat st;
+            char* ruta_lectura = construir_ruta(path_files_dir, nombre_file_lectura);
+            if(stat(ruta_lectura, &st) == -1){
+                log_warning(log_storage, "El File %s no existe", nombre_file_lectura);
+                enviar_respuesta_a_worker("File inexistente", socket_del_worker, LECTURA_BLOQUE);
+                break;
+            }
+            ruta_lectura = construir_ruta(ruta_lectura, tag_lectura);
+            if(stat(ruta_lectura, &st) == -1){
+                log_warning(log_storage, "El Tag %s no existe en el File %s", tag_lectura, nombre_file_lectura);
+                enviar_respuesta_a_worker("Tag inexistente", socket_del_worker, LECTURA_BLOQUE);
+                break;
+            }
+            char* ruta_meta_lectura = string_duplicate(ruta_lectura);
+            ruta_meta_lectura = construir_ruta(ruta_meta_lectura, "metadata.config");
+            t_config* config_meta_lectura = config_create(ruta_meta_lectura);
+            char** bloques_asignados_lectura = config_get_array_value(config_meta_lectura, "BLOQUES");
+            if(numero_bloque_logico_lectura >= list_size(lista_bloques)){
+                log_warning(log_storage, "El bloque lógico %d no está asignado en %s:%s, lectura fuera de limite", numero_bloque_logico_lectura, nombre_file_lectura, tag_lectura);
+                enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, LECTURA_BLOQUE);
+                break;
+            }
+            char* ruta_bloque_logico_especifico_lectura = string_duplicate(ruta_lectura);
+            ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, "logical_blocks");
+            if(strlen(string_itoa(numero_bloque_logico_lectura)) < 6){
+                char* numero_bloque_formateado_lectura = string_repeat('0', 6 - strlen(string_itoa(numero_bloque_logico_lectura)));
+                string_append(&numero_bloque_formateado_lectura, string_itoa(numero_bloque_logico_lectura));
+                string_append(&numero_bloque_formateado_lectura, ".dat");
+                ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, numero_bloque_formateado_lectura);
+                free(numero_bloque_formateado_lectura);
+            }
+            else{
+                ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, string_itoa(numero_bloque_logico_lectura));
+                ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, ".dat");
+            }
+            FILE* archivo_bloque_logico_lectura = fopen(ruta_bloque_logico_especifico_lectura, "r");// esta bien r? o rb?
+            char* data_leida = malloc(BLOCK_SIZE);
+            fread(data_leida, sizeof(char), BLOCK_SIZE, archivo_bloque_logico_lectura);
+            log_info(log_storage, "Bloque lógico %d de %s:%s leído correctamente", numero_bloque_logico_lectura, nombre_file_lectura, tag_lectura);
+            log_info(log_storage, "data leida: %s", data_leida);
+            fclose(archivo_bloque_logico_lectura);
+            enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
             break;
         case ELIMINAR_TAG:
             break;
