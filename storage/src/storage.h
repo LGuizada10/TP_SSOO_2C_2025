@@ -25,6 +25,9 @@ void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion)
 char* construir_ruta( char* raiz,  char* nombre);
 bool commitear_tag(char* src_file, char* src_tag);
 void inicializar_bitmap(char* ruta_bitMap) ;
+void eliminar_tag(char* path_file_name, char* nombre_tag,int* socket_del_worker);
+void eliminar_directorio_recursivo(char* path);
+void cambiar_estado_bloque_a_libre(int indice_bloque);
 // ESTRUCTURAS ADMINISTRATIVAS
 typedef enum {
     WORK_IN_PROGRESS,
