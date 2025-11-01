@@ -23,11 +23,14 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
 bool truncate_file(char* file_name,char* tag,int size_new,int identificador_query);
 void enviar_respuesta_a_worker(char* mensaje, int* socket_worker,op_code opcion);
 char* construir_ruta( char* raiz,  char* nombre);
-bool commitear_tag(char* src_file, char* src_tag);
+bool commitear_tag(char* src_file, char* src_tag,int query_identificador);
 void inicializar_bitmap(char* ruta_bitMap) ;
-void eliminar_tag(char* path_file_name, char* nombre_tag,int* socket_del_worker);
+void eliminar_tag(char* path_file_name, char* nombre_tag,int* socket_del_worker,int query_id,char * nombre_file);
 void eliminar_directorio_recursivo(char* path);
-void cambiar_estado_bloque_a_libre(int indice_bloque);
+void cambiar_estado_bloque_a_libre(int indice_bloque,int query_id);
+int buscar_primer_bit_libre(t_bitarray* bitarray) ;
+void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* tag_escritura, int numero_bloque_logico, void* data_a_escribir, int* socket_del_worker) ;
+void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura, int numero_bloque_logico_lectura, int* socket_del_worker);
 // ESTRUCTURAS ADMINISTRATIVAS
 typedef enum {
     WORK_IN_PROGRESS,
