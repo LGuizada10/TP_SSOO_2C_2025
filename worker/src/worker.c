@@ -1,4 +1,5 @@
 #include "./worker.h"
+#include <signal.h>
 
 t_log* log_worker;
 t_config* config_worker;
@@ -21,6 +22,10 @@ int worker_id;
 
 t_internal_memory* internal_memory;
 int current_query_id;
+
+// Prototipos para cleanup
+void cleanup_worker();
+void signal_handler(int signum);
 
 void comenzar_archivo_configuracion(char* configuracion){
     log_worker = iniciar_logger("worker.log","WORKER", LOG_LEVEL_INFO);
@@ -511,6 +516,10 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
     
+    // Registrar manejador de señales para cleanup
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+    
     comenzar_archivo_configuracion(argv[1]);
     int id_worker = atoi(argv[2]);
     conectarse_a_storage(id_worker);
@@ -523,6 +532,61 @@ int main(int argc, char* argv[]) {
         sleep(1);
     }
     
+    cleanup_worker();
     return 0;
 }
 
+void cleanup_worker() {
+    log_info(log_worker, "Liberando memoria del worker...");
+    
+    if(internal_memory) {
+        pthread_mutex_lock(&internal_memory->memory_mutex);
+        
+        // Liberar todas las páginas en memoria física
+        if(internal_memory->physical_pages) {
+            for(int i = 0; i < list_size(internal_memory->physical_pages); i++) {
+                t_page* page = list_get(internal_memory->physical_pages, i);
+                if(page) {
+                    free(page->file_tag.file_name);
+                    free(page->file_tag.tag);
+                    free(page->content);
+                    free(page);
+                }
+            }
+            list_destroy(internal_memory->physical_pages);
+        }
+        
+        // Liberar page_tables (solo las estructuras, las páginas ya se liberaron)
+        if(internal_memory->page_tables) {
+            void _cleanup_page_table(void* element) {
+                t_page_table* pt = (t_page_table*)element;
+                list_destroy(pt->pages); // Solo destruir lista, no elementos
+                pthread_mutex_destroy(&pt->mutex);
+                free(pt);
+            }
+            dictionary_destroy_and_destroy_elements(internal_memory->page_tables, _cleanup_page_table);
+        }
+        
+        // Liberar frame_table y memory_space
+        if(internal_memory->frame_table) {
+            free(internal_memory->frame_table);
+        }
+        if(internal_memory->memory_space) {
+            free(internal_memory->memory_space);
+        }
+        
+        pthread_mutex_unlock(&internal_memory->memory_mutex);
+        pthread_mutex_destroy(&internal_memory->memory_mutex);
+        free(internal_memory);
+    }
+    
+    log_info(log_worker, "Memoria liberada correctamente");
+    log_destroy(log_worker);
+    config_destroy(config_worker);
+}
+
+void signal_handler(int signum) {
+    log_info(log_worker, "Señal %d recibida, cerrando worker...", signum);
+    cleanup_worker();
+    exit(0);
+}

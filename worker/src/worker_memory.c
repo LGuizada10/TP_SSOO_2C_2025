@@ -53,6 +53,12 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
                     
                     // Reutilizar el marco de la victima
                     page->frame_number = victima->frame_number;
+                    
+                    // LIBERAR MEMORIA DE LA VICTIMA para evitar memory leak
+                    free(victima->file_tag.file_name);
+                    free(victima->file_tag.tag);
+                    free(victima->content);
+                    victima->content = NULL;
                     victima->present = false;
                 } else {
                     // Asignar nuevo marco
@@ -238,9 +244,14 @@ void enviar_truncate_storage(char* file_name, char* tag, int size) {
     op_code respuesta = recibir_operacion(fd_storage);
     if(respuesta == TRUNCADO_ARCHIVO) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
-        //TODO: validacion OK o NO
+        char* mensaje = extraer_string_buffer(buf_resp);
+        if(strcmp(mensaje, "OK") == 0) {
+            log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s tamaño %d", file_name, tag, size);
+        } else {
+            log_warning(log_worker, "TRUNCATE falló en storage: %s", mensaje);
+        }
+        free(mensaje);
         free(buf_resp);
-        log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s tamaño %d", file_name, tag, size);
     }
 }
 
