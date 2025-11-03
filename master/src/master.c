@@ -104,25 +104,21 @@ bool finalizar_master = false;
 /* ────────────────────────────────
    Asignación READY → EXEC
    ──────────────────────────────── */
-   void asignar_query_a_worker(t_query* q, t_worker* w){
-    q->estado = EXEC;
-    w->id_query = q->id;
+   void asignar_query_a_worker(t_query* q, t_worker* w) {
     w->libre = false;
+    w->id_query = q->id;
+    q->estado = EXEC;
+
+    if (log_master != NULL)
+        log_info(log_master, "Se asignó Query %d al Worker %d", q->id, w->id);
+    else
+        printf("[TEST] Asignación Query %d -> Worker %d\n", q->id, w->id);
 
     pthread_mutex_lock(&mutex_cola_exec);
-    queue_push(cola_exec,q);
+    queue_push(cola_exec, q);
     pthread_mutex_unlock(&mutex_cola_exec);
-
-    log_info(log_master,"## Se envía la Query %d (%d) al Worker %d",q->id,q->prioridad,w->id);
-
-    t_buffer* buffer = crear_buffer();
-    cargar_int_al_buff(buffer,q->id);
-    cargar_string_al_buff(buffer,q->path);
-    cargar_int_al_buff(buffer,q->pc);
-    t_paquete* paquete = crear_super_paquete(MASTER_INICIA_QUERY_EN_WORKER,buffer);
-    enviar_paquete(paquete,w->socket_worker);
-    eliminar_paquete(paquete);
 }
+
 
 /* ────────────────────────────────
    FUNCIONES DE ESTRUCTURAS
