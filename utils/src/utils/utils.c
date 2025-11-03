@@ -418,3 +418,28 @@ char* array_to_string(char** array) {
 
     return result;
 }
+char* list_to_string(t_list* lista) {
+    if (lista == NULL || list_is_empty(lista)) {
+        return strdup("[]"); // Retorna una lista vacía si la lista es NULL o está vacía
+    }
+
+    // Crear el string inicial con el corchete de apertura
+    char* result = string_new();
+    string_append(&result, "[");
+
+    // Recorrer la lista y agregar cada elemento al string
+    for (int i = 0; i < list_size(lista); i++) {
+        char* elemento = list_get(lista, i);
+        string_append(&result, elemento);
+
+        // Agregar una coma si no es el último elemento
+        if (i < list_size(lista) - 1) {
+            string_append(&result, ",");
+        }
+    }
+
+    // Agregar el corchete de cierre
+    string_append(&result, "]");
+
+    return result; // Retorna el string resultante
+}

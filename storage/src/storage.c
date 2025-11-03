@@ -912,14 +912,14 @@ int main(int argc, char* argv[]) {
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del TRUNCATE");
     }
-/*
+
     link("/home/utnso/storage/physical_blocks/block0004.dat",
-         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000002.dat");
+         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000002.dat");/*
     if(commitear_tag("arch2","nuevo_TAG",1)){
         log_info(log_storage, ":D COMMIT TAG HECHO");
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
-    }
+    }*/
     void* data_esc = "hola, esta es una prueba de escritura en el bloque logico 2";
     escribir_bloque(1, "arch2", "nuevo_TAG", 2, data_esc, NULL);
     lectura(1, "arch2", "nuevo_TAG", 2, NULL);
@@ -938,7 +938,7 @@ int main(int argc, char* argv[]) {
         log_info(log_storage, "ESTA OCUPADO ");
     }else{
         log_info(log_storage, "ESTA LIBRE  ");
-    }*/
+    }
     // ---------- PRUEBAS -----------------------
     //creacion_de_hilos_para_escuchar_workers(fd_storage);
 
@@ -1212,9 +1212,9 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
 
 
             link(block0, ruta_nuevo_bloque);
-            list_add(lista_bloques_fisicos_truncate,"0");
+            list_add(lista_bloques_fisicos_truncate, strdup("0"));
             //array_bloques_fisicos[i + cant_bloques_previos]= 0; // [0,0,0,0,0,0,0,0]
-            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0);
+            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,"block0000.dat");
             free(block0);
             free(ruta_nuevo_bloque);
             free(nuevo_bloque);
@@ -1297,17 +1297,19 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
         log_info(log_storage, "No se realiza ningun cambio en el truncado");
     }
 
-    char* string_de_bloques_truncate = string_new();
+    char* string_de_bloques_truncate = NULL;
     string_de_bloques_truncate = list_to_string(lista_bloques_fisicos_truncate);
+    
     config_set_value(config_file_tag, "BLOQUES", string_de_bloques_truncate); 
     config_save(config_file_tag);
     config_destroy(config_file_tag);
     string_array_destroy(array_bloques_fisicos);
+    list_destroy_and_destroy_elements(lista_bloques_fisicos_truncate, free);
     free(ruta_logical_blocks);
     free(ruta_file);
     free(size_str);
     free(ruta_tag);
-    
+    free(string_de_bloques_truncate);
 
     free(ruta_metadata);
     return true;
@@ -1388,7 +1390,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             string_append(&bloque_key, numero_bloque_fisico_char);
             char* hash_block_fis = config_get_string_value(hash_index_config, bloque_key);
             
-            for (int j = 0; j < list_size(lista_bloques_commit); j++) {
+            for (int j = 0; j < list_size(lista_bloques_commit)&& !list_is_empty(lista_bloques_commit); j++) {
                 char* num_bloque_fisico_char_compare = list_get(lista_bloques_commit, j);
                 if (strlen(num_bloque_fisico_char_compare) < 4) {
                     char* num_bloque_fisico_char_compare_padded = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
@@ -1405,7 +1407,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                 string_append(&bloque_key_compare, num_bloque_fisico_char_compare);
             
                 char* siguiente_bloque_char = config_get_string_value(hash_index_config, bloque_key_compare);
-                if (strcmp(bloque_key, bloque_key_compare) != 0) {
+                if (strcmp(bloque_key, bloque_key_compare) != 0 && siguiente_bloque_char != NULL) {
                     if (strcmp(hash_block_fis, siguiente_bloque_char) == 0) { 
                         log_warning(log_storage, "ATENCION: BLOQUES CON CONTENIDO DUPLICADO DETECTADOS EN COMMIT <%s> Y <%s>", bloque_key, bloque_key_compare);
                         char* original = string_duplicate(numero_bloque_fisico_char_copia);
@@ -1513,7 +1515,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, ESCRITURA_BLOQUE);
             return;
         } else {
-            char** bloques_fisicos_asignados = config_get_array_value(config_meta, "BLOQUES_FISICOS_ASIGNADOS");
+            char** bloques_fisicos_asignados = config_get_array_value(config_meta, "BLOQUES");
             char* bloque_fisico_asignado = bloques_fisicos_asignados[numero_bloque_logico];
             if(strlen(bloque_fisico_asignado) < 4){
                 char* bloque_fisico_formateado = string_repeat('0', 10 - strlen(bloque_fisico_asignado));
