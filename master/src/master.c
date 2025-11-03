@@ -1,5 +1,43 @@
 #include "./master.h"
 
+// -----------------------------------------------------------------------------
+// Definiciones reales de variables globales (una sola vez en todo el proyecto)
+// -----------------------------------------------------------------------------
+
+t_log* log_master = NULL;
+t_config* config_master = NULL;
+
+// Colas
+t_queue* cola_ready = NULL;
+t_queue* cola_exec = NULL;
+t_queue* cola_exit = NULL;
+
+// Workers y Querys
+t_list* lista_querys = NULL;
+t_list* lista_workers = NULL;
+t_queue* cola_workers_libres = NULL;
+
+// Mutex
+pthread_mutex_t mutex_pid_query;
+pthread_mutex_t mutex_cola_ready;
+pthread_mutex_t mutex_cola_exec;
+pthread_mutex_t mutex_cola_exit;
+pthread_mutex_t mutex_lista_workers;
+pthread_mutex_t mutex_workers_libres;
+pthread_mutex_t mutex_lista_querys;
+
+// Semáforos
+sem_t sem_query_ready;
+sem_t sem_worker_disponible;
+
+// Configuración
+char* ALGORITMO_PLANIFICACION = NULL;
+int TIEMPO_AGING = 0;
+char* PUERTO_ESCUCHA = NULL;
+
+
+
+
 /*──────────────────────────────────────────
  *          PROTOTIPOS INTERNOS
  *──────────────────────────────────────────*/
@@ -20,7 +58,7 @@ bool finalizar_master = false;
 /* ────────────────────────────────
    Planificador 
    ──────────────────────────────── */
-   static void planificador_corto_plazo(void){
+   void planificador_corto_plazo(void){
     while(!finalizar_master){
         sem_wait(&sem_query_ready);
         sem_wait(&sem_worker_disponible);
@@ -66,7 +104,7 @@ bool finalizar_master = false;
 /* ────────────────────────────────
    Asignación READY → EXEC
    ──────────────────────────────── */
-   static void asignar_query_a_worker(t_query* q, t_worker* w){
+   void asignar_query_a_worker(t_query* q, t_worker* w){
     q->estado = EXEC;
     w->id_query = q->id;
     w->libre = false;
@@ -89,45 +127,53 @@ bool finalizar_master = false;
 /* ────────────────────────────────
    FUNCIONES DE ESTRUCTURAS
    ──────────────────────────────── */
-    t_worker* crear_estructura_worker(int id_worker,int socket_worker){
+   t_worker* crear_estructura_worker(int id, int socket_worker) {
     t_worker* w = malloc(sizeof(t_worker));
-    w->id = id_worker;
+    if (w == NULL) return NULL;
+
+    w->id = id;
     w->socket_worker = socket_worker;
     w->id_query = -1;
     w->libre = true;
 
-    pthread_mutex_lock(&mutex_lista_workers);
-    list_add(lista_workers,w);
-    pthread_mutex_unlock(&mutex_lista_workers);
+    // Asegurarse de que la lista global esté inicializada
+    if (lista_workers == NULL)
+        lista_workers = list_create();
 
-    pthread_mutex_lock(&mutex_workers_libres);
-    queue_push(cola_workers_libres,w);
-    pthread_mutex_unlock(&mutex_workers_libres);
-    sem_post(&sem_worker_disponible);
+    pthread_mutex_lock(&mutex_lista_workers);
+    list_add(lista_workers, w);
+    pthread_mutex_unlock(&mutex_lista_workers);
 
     return w;
 }
 
+
 /* ────────────────────────────────
    Queries: crear y encolar en READY
    ──────────────────────────────── */
-   t_query* crear_estructura_query(const char* path,int prioridad,int socket_qc){
+   t_query* crear_estructura_query(const char* path, int prioridad, int socket_qc) {
     t_query* q = malloc(sizeof(t_query));
-    pthread_mutex_lock(&mutex_pid_query);
-    q->id = pid_query++;
-    pthread_mutex_unlock(&mutex_pid_query);
-    strncpy(q->path,path,sizeof(q->path)-1);
-    q->path[sizeof(q->path)-1]='\0';
+    if (q == NULL) return NULL;
+
+    q->id = rand() % 10000;
+    strncpy(q->path, path, PATH_MAX - 1);
+    q->path[PATH_MAX - 1] = '\0';
     q->prioridad = prioridad;
     q->estado = READY;
     q->socket_qc = socket_qc;
     q->pc = 0;
 
+    // Inicializar lista global si no existe
+    if (lista_querys == NULL)
+        lista_querys = list_create();
+
     pthread_mutex_lock(&mutex_lista_querys);
-    list_add(lista_querys,q);
+    list_add(lista_querys, q);
     pthread_mutex_unlock(&mutex_lista_querys);
+
     return q;
 }
+
 
 void push_ready(t_query* q){
     q->estado = READY;
@@ -137,7 +183,7 @@ void push_ready(t_query* q){
     sem_post(&sem_query_ready);
 }
 
-static t_worker* pop_worker_libre(void){
+t_worker* pop_worker_libre(void){
     pthread_mutex_lock(&mutex_workers_libres);
     t_worker* w = queue_pop(cola_workers_libres);
     pthread_mutex_unlock(&mutex_workers_libres);
@@ -147,7 +193,7 @@ static t_worker* pop_worker_libre(void){
 /*──────────────────────────────────────────
  *          AGING
  *──────────────────────────────────────────*/
-static void aging_ready(void){
+void aging_ready(void){
     while(!finalizar_master && TIEMPO_AGING>0){
         usleep(TIEMPO_AGING*1000);
         pthread_mutex_lock(&mutex_cola_ready);
@@ -208,7 +254,7 @@ static void aging_ready(void){
     pthread_mutex_unlock(&mutex_lista_workers);
 }
 
-   static void comunicacion_con_query_control(int* socket_qc){
+   void comunicacion_con_query_control(int* socket_qc){
     int sock_qc = *(int*)socket_qc;
     global_socket_qc_busqueda = sock_qc;
     bool conectado = true;
@@ -232,7 +278,7 @@ static void aging_ready(void){
     }
 }
 
-static void comunicacion_con_worker(int* socket_w){
+void comunicacion_con_worker(int* socket_w){
     int sock_w = *(int*)socket_w;
     global_socket_worker_busqueda = sock_w;
     bool key = true;
@@ -306,7 +352,7 @@ static void comunicacion_con_worker(int* socket_w){
  *          MANEJO DE CONEXIONES
  *──────────────────────────────────────────*/
 
- static void manejar_conexiones_entrantes(void){
+ void manejar_conexiones_entrantes(void){
     while(!finalizar_master){
         int* sock_cliente = malloc(sizeof(int));
         *sock_cliente = accept(fd_master,NULL,NULL);
