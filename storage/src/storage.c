@@ -233,24 +233,18 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     }
     char* ruta_bloque_logico_especifico_lectura = string_duplicate(ruta_lectura);
     ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, "logical_blocks");
-    if(strlen(string_itoa(numero_bloque_logico_lectura)) < 6){
-        char* numero_bloque_formateado_lectura = string_repeat('0', 6 - strlen(string_itoa(numero_bloque_logico_lectura)));
-        string_append(&numero_bloque_formateado_lectura, string_itoa(numero_bloque_logico_lectura));
-        string_append(&numero_bloque_formateado_lectura, ".dat");
-        ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, numero_bloque_formateado_lectura);
-        free(numero_bloque_formateado_lectura);
-    }
-    else{
-        ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, string_itoa(numero_bloque_logico_lectura));
-        ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, ".dat");
-    }
-    FILE* archivo_bloque_logico_lectura = fopen(ruta_bloque_logico_especifico_lectura, "r");// esta bien r? o rb?
-    char* data_leida = malloc(BLOCK_SIZE);
+    char numero_bloque_formateado[13]; // "000000.dat" + '\0'
+    sprintf(numero_bloque_formateado, "%06d.dat", numero_bloque_logico_lectura);
+    ruta_bloque_logico_especifico_lectura = construir_ruta(ruta_bloque_logico_especifico_lectura, numero_bloque_formateado);
+    FILE* archivo_bloque_logico_lectura = fopen(ruta_bloque_logico_especifico_lectura, "rb");
+    char* data_leida = malloc(BLOCK_SIZE + 1);
     fread(data_leida, sizeof(char), BLOCK_SIZE, archivo_bloque_logico_lectura);
+    data_leida[BLOCK_SIZE] = '\0';
     log_info(log_storage, "##<%d> - Bloque Lógico Leído <%s>:<%s> - Número de Bloque: <%d>", query_id_lectura, nombre_file_lectura, tag_lectura, numero_bloque_logico_lectura);
     log_info(log_storage, "data leida: %s", data_leida);
     fclose(archivo_bloque_logico_lectura);
     enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
+    free(data_leida);
 }
 
 // Función para eliminar un Tag específico dentro de un archivo
@@ -917,12 +911,12 @@ int main(int argc, char* argv[]) {
     }
 
     link("/home/utnso/storage/physical_blocks/block0003.dat",
-         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000005.dat");/*
+         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000005.dat");
     if(commitear_tag("arch2","nuevo_TAG",1)){
         log_info(log_storage, ":D COMMIT TAG HECHO");
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
-    }*/
+    }
     void* data_esc = "hola, esta es una prueba de escritura en el bloque logico 2";
     escribir_bloque(1, "arch2", "nuevo_TAG", 2, data_esc, NULL);
     //lectura(1, "arch2", "nuevo_TAG", 2, NULL);
@@ -1375,12 +1369,11 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             list_add(lista_bloques_commit, strdup(bloques_commit[i]));  // Usar strdup para evitar problemas
         }
         t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
-        char* bloque_key_compare = string_new();
+        char* bloque_key_compare = NULL;
         int value = 0;
         while (!list_is_empty(lista_bloques_commit)){
             char* bloque_key = string_new();
             char* numero_bloque_fisico_char = list_remove(lista_bloques_commit, 0);
-            value++;
             char* numero_bloque_fisico_char_copia = string_duplicate(numero_bloque_fisico_char);
             if(strlen(numero_bloque_fisico_char) < 4){
                 char* numero_bloque_fisico_char_padded = string_repeat('0', 4 - strlen(numero_bloque_fisico_char));
@@ -1392,62 +1385,62 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             string_append(&bloque_key, "block");
             string_append(&bloque_key, numero_bloque_fisico_char);
             char* hash_block_fis = config_get_string_value(hash_index_config, bloque_key);
-            
-            for (int j = 0; j < list_size(lista_bloques_commit)&& !list_is_empty(lista_bloques_commit); j++) {
+
+            for (int j = 0; j < list_size(lista_bloques_commit); j++) {
                 char* num_bloque_fisico_char_compare = list_get(lista_bloques_commit, j);
+                char* num_bloque_fisico_char_compare_padded = NULL;
                 if (strlen(num_bloque_fisico_char_compare) < 4) {
-                    char* num_bloque_fisico_char_compare_padded = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
+                    num_bloque_fisico_char_compare_padded = string_repeat('0', 4 - strlen(num_bloque_fisico_char_compare));
                     string_append(&num_bloque_fisico_char_compare_padded, num_bloque_fisico_char_compare);
-                    char* temp = num_bloque_fisico_char_compare;  // Guardar referencia para liberar
-                    num_bloque_fisico_char_compare = string_duplicate(num_bloque_fisico_char_compare_padded);
-                    free(num_bloque_fisico_char_compare_padded);
-                    free(temp);  // Liberar la cadena original
+                } else {
+                    num_bloque_fisico_char_compare_padded = string_duplicate(num_bloque_fisico_char_compare);
                 }
-            
-                free(bloque_key_compare);  // Liberar antes de reiniciar
+
+                free(bloque_key_compare);
                 bloque_key_compare = string_new();
                 string_append(&bloque_key_compare, "block");
-                string_append(&bloque_key_compare, num_bloque_fisico_char_compare);
-            
+                string_append(&bloque_key_compare, num_bloque_fisico_char_compare_padded);
+
                 char* siguiente_bloque_char = config_get_string_value(hash_index_config, bloque_key_compare);
                 if (strcmp(bloque_key, bloque_key_compare) != 0 && siguiente_bloque_char != NULL) {
-                    if (strcmp(hash_block_fis, siguiente_bloque_char) == 0) { 
+                    if (strcmp(hash_block_fis, siguiente_bloque_char) == 0) {
                         log_warning(log_storage, "ATENCION: BLOQUES CON CONTENIDO DUPLICADO DETECTADOS EN COMMIT <%s> Y <%s>", bloque_key, bloque_key_compare);
                         char* original = string_duplicate(numero_bloque_fisico_char_copia);
-                        char* num_bloque_logico_dup = string_new();
-                        num_bloque_logico_dup = string_itoa(j);
+                        int logical_dup = value + j + 1;
+                        char* num_bloque_logico_dup = string_itoa(logical_dup);
+                        char* num_bloque_logico_dup_padded = NULL;
                         if (strlen(num_bloque_logico_dup) < 6) {
-                            char* num_bloque_logico_dup_padded = string_repeat('0', 6 - strlen(num_bloque_logico_dup));
-                            strcat(num_bloque_logico_dup_padded, num_bloque_logico_dup);
-                            strcpy(num_bloque_logico_dup, num_bloque_logico_dup_padded);
-                            free(num_bloque_logico_dup_padded);
+                            num_bloque_logico_dup_padded = string_repeat('0', 6 - strlen(num_bloque_logico_dup));
+                            string_append(&num_bloque_logico_dup_padded, num_bloque_logico_dup);
+                        } else {
+                            num_bloque_logico_dup_padded = string_duplicate(num_bloque_logico_dup);
                         }
-                        char* ruta_bloque_duplicado = construir_ruta(ruta_commit_logical_blocks, num_bloque_logico_dup);
+                        char* ruta_bloque_duplicado = construir_ruta(ruta_commit_logical_blocks, num_bloque_logico_dup_padded);
                         string_append(&ruta_bloque_duplicado, ".dat");
                         unlink(ruta_bloque_duplicado);
-                        log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <%s>", query_identificador,src_file,src_tag,j,bloque_key_compare);
-                        char* bloque_key_dat = string_new();
-                        bloque_key_dat = string_duplicate(bloque_key);
+                        log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <%s>", query_identificador,src_file,src_tag,logical_dup,bloque_key_compare);
+                        char* bloque_key_dat = string_duplicate(bloque_key);
                         string_append(&bloque_key_dat, ".dat");
-            
+
                         char* ruta_bloque_fisico = construir_ruta(path_physical_blocks_dir, bloque_key_dat);
                         link(ruta_bloque_fisico, ruta_bloque_duplicado);
-                        log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%s>", query_identificador,src_file,src_tag,j,bloque_key);
+                        log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%s>", query_identificador,src_file,src_tag,logical_dup,bloque_key);
                         free(bloque_key_dat);
                         free(num_bloque_logico_dup);
-                        bloques_commit[value] = original;
-                        char* string_de_bloques = string_new();
-                        string_de_bloques = array_to_string(bloques_commit);
+                        free(num_bloque_logico_dup_padded);
+                        bloques_commit[logical_dup] = original;
+                        char* string_de_bloques = array_to_string(bloques_commit);
                         config_set_value(metadata_commit, "BLOQUES", string_de_bloques);
                         free(ruta_bloque_duplicado);
                         free(string_de_bloques);
                     }
                 }
+                free(num_bloque_fisico_char_compare_padded);
             }
             free(numero_bloque_fisico_char_copia);
             free(numero_bloque_fisico_char);
             free(bloque_key);
-
+            value++;
         }
         free(bloque_key_compare);
         config_save(hash_index_config);
