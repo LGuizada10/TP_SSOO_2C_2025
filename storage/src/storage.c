@@ -243,7 +243,7 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     log_info(log_storage, "##<%d> - Bloque Lógico Leído <%s>:<%s> - Número de Bloque: <%d>", query_id_lectura, nombre_file_lectura, tag_lectura, numero_bloque_logico_lectura);
     log_info(log_storage, "data leida: %s", data_leida);
     fclose(archivo_bloque_logico_lectura);
-    enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
+//    enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
     free(data_leida);
 }
 
@@ -912,15 +912,15 @@ int main(int argc, char* argv[]) {
 
     link("/home/utnso/storage/physical_blocks/block0003.dat",
          "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000005.dat");
+
+    void* data_esc = "hola, esta es una prueba de escritura en el bloque logico 2";
+    escribir_bloque(1, "arch2", "nuevo_TAG", 2, data_esc, NULL);
+    lectura(1, "arch2", "nuevo_TAG", 2, NULL);
     if(commitear_tag("arch2","nuevo_TAG",1)){
         log_info(log_storage, ":D COMMIT TAG HECHO");
     }else{
         log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
     }
-    void* data_esc = "hola, esta es una prueba de escritura en el bloque logico 2";
-    escribir_bloque(1, "arch2", "nuevo_TAG", 2, data_esc, NULL);
-    //lectura(1, "arch2", "nuevo_TAG", 2, NULL);
-
 
     if(bitarray_test_bit(global_bitmap, 1)){
         log_info(log_storage, "ESTA OCUPADO ANTES DE ELIMINAR TAG");
@@ -1484,7 +1484,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
     // Cargar metadata
     char* ruta_meta = construir_ruta(ruta_tag, "metadata.config");
     t_config* config_meta = config_create(ruta_meta);
-    free(ruta_tag);  // Liberar la ruta del tag
+    
 
     char* estado = config_get_string_value(config_meta, "ESTADO");
     if (strcmp(estado, "COMMITED") == 0) {
@@ -1534,7 +1534,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
 
         log_info(log_storage, "##<%d> - Bloque Físico Reservado - Número de Bloque: <%d>", query_id_escritura, nuevo_bloque_fisico_index);
 
-        char* nuevo_bloque_path_bloque_logico = construir_ruta(ruta_meta, "logical_blocks");
+        char* nuevo_bloque_path_bloque_logico = construir_ruta(ruta_tag, "logical_blocks");
         size_t size_ruta_bloque_logico_especifico = strlen(nuevo_bloque_path_bloque_logico) + strlen("/block") + 4 + strlen(".dat") + 1;
 
         char* ruta_bloque_logico_especifico = malloc(size_ruta_bloque_logico_especifico);
@@ -1545,10 +1545,10 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             free(ruta_meta);
             return;
         }
-
-        sprintf(ruta_bloque_logico_especifico, "%s/%06d.dat", nuevo_bloque_path_bloque_logico, nuevo_bloque_fisico_index);
+  
+        sprintf(ruta_bloque_logico_especifico, "%s/%06d.dat", nuevo_bloque_path_bloque_logico, numero_bloque_logico);
         log_info(log_storage, "ruta_bloque_logico_especifico: %s", ruta_bloque_logico_especifico);
-
+        free(ruta_tag);  // Liberar la ruta del tag
         if (unlink(ruta_bloque_logico_especifico) == 0) {
             log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <%d>",
                      query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, bloque_fisico);
