@@ -897,45 +897,33 @@ int main(int argc, char* argv[]) {
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
     inicializar_el_fs ( );
     // -------------- PRUEBAS ---------------
-    funcion_para_create_file ("arch1", "tag_1_0_0"); 
-    funcion_para_create_file ("arch2", "tag_2_0_0"); 
-    if(duplicar_tag("initial_file","BASE","arch2","nuevo_TAG",1)){
-        log_info(log_storage, "SE REALIZO LA FUNCION DUPLICAR_TAG");
-    }else{
-        log_info(log_storage, "NO SE HIZO UN CARAIO");
-    }
-    if(truncate_file("arch2","nuevo_TAG",1024,1)){
-        log_info(log_storage, ":D TRUNCATE FILE HECHO");
-    }else{
-        log_info(log_storage, "NO SE HIZO UN CARAIO del TRUNCATE");
+    
+    // Crear un archivo y asignarle un tag
+    funcion_para_create_file("archivo_prueba", "tag_prueba");
+
+    // Truncar el archivo a 2 bloques lógicos
+    if (truncate_file("archivo_prueba", "tag_prueba", 2 * BLOCK_SIZE, 1)) {
+        log_info(log_storage, "Archivo truncado a 2 bloques lógicos");
+    } else {
+        log_info(log_storage, "Error al truncar el archivo");
     }
 
-    link("/home/utnso/storage/physical_blocks/block0003.dat",
-         "/home/utnso/storage/files/arch2/nuevo_TAG/logical_blocks/000005.dat");
+    // Escribir el mismo contenido en ambos bloques lógicos
+    void* contenido_duplicado = "este texto estaba duplicado pero ya no deberia de estarlo";
+    escribir_bloque(1, "archivo_prueba", "tag_prueba", 0, contenido_duplicado, NULL);
+    escribir_bloque(1, "archivo_prueba", "tag_prueba", 1, contenido_duplicado, NULL);
 
-    void* data_esc = "hola, esta es una prueba de escritura en el bloque logico 2";
-    escribir_bloque(1, "arch2", "nuevo_TAG", 2, data_esc, NULL);
-    lectura(1, "arch2", "nuevo_TAG", 2, NULL);
-    if(commitear_tag("arch2","nuevo_TAG",1)){
+    // Leer los bloques para verificar que tienen el mismo contenido (opcional)
+    lectura(1, "archivo_prueba", "tag_prueba", 0, NULL);
+    lectura(1, "archivo_prueba", "tag_prueba", 1, NULL);
+
+    // Commitear el tag para que se realice la deduplicación
+    if (commitear_tag("archivo_prueba", "tag_prueba", 1)) {
         log_info(log_storage, ":D COMMIT TAG HECHO");
-    }else{
+    } else {
         log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
     }
 
-    if(bitarray_test_bit(global_bitmap, 1)){
-        log_info(log_storage, "ESTA OCUPADO ANTES DE ELIMINAR TAG");
-    }else{
-        log_info(log_storage, "ESTA LIBRE ANTES DE ELIMINAR TAG ");
-    }
-  
-    eliminar_tag("/home/utnso/storage/files/arch2", "nuevo_TAG", NULL,1,"arch2");
-    log_info(log_storage, "##<%d> - Tag Eliminado <%s>:<%s>", 1, "arch2","tag_2_0_0");
-
-    if(bitarray_test_bit(global_bitmap, 1)){
-        log_info(log_storage, "ESTA OCUPADO ");
-    }else{
-        log_info(log_storage, "ESTA LIBRE  ");
-    }
     // ---------- PRUEBAS -----------------------
     //creacion_de_hilos_para_escuchar_workers(fd_storage);
 
@@ -1581,10 +1569,42 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
         fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
         fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
         fflush(archivo_nuevo_bloque_fisico);
-        fclose(archivo_nuevo_bloque_fisico);
 
         log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>",
                  query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
+        //AGREGAR NUEVO VALOR HASH A LA CONFIG
+        // --- Lectura del contenido ---
+        char* contenido_new = malloc(BLOCK_SIZE + 1);
+        memset(contenido_new, 0, BLOCK_SIZE + 1);
+        fread(contenido_new, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
+        fclose(archivo_nuevo_bloque_fisico);
+
+
+        // --- Hash ---
+        char* hash = crypto_md5(contenido_new, BLOCK_SIZE);
+        log_info(log_storage, "HASH : %s", hash);
+
+        // --- Guardar o actualizar el hash ---
+        char* key_new_bloque_fisico = malloc(20);
+        strcpy(key_new_bloque_fisico, "block");        
+        if(nuevo_bloque_fisico_index<1000){
+            if(nuevo_bloque_fisico_index<100){
+                if(nuevo_bloque_fisico_index<10){
+                    strcat(key_new_bloque_fisico, "0");
+                }
+                strcat(key_new_bloque_fisico, "0");
+            }
+            strcat(key_new_bloque_fisico, "0");
+        }
+        char* index_str = string_itoa(nuevo_bloque_fisico_index);
+        strcat(key_new_bloque_fisico, index_str);
+        free(index_str);
+        t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+        config_set_value(hash_config, key_new_bloque_fisico, hash);
+        config_save(hash_config);
+        config_destroy(hash_config);
+        free(key_new_bloque_fisico);
+        free(contenido_new);
         //enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
         free(ruta_bloque_logico_especifico);
         free(nuevo_bloque_path_bloque_logico);
@@ -1597,10 +1617,43 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             fseek(bloque_fisico_file, 0, SEEK_SET);
             fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, bloque_fisico_file);
             fflush(bloque_fisico_file);
-            fclose(bloque_fisico_file);
 
             log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>",
                      query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
+            //CAMBIAR VALOR HASH EN LA CONFIG
+            // --- Lectura del contenido ---
+            char* contenido = malloc(BLOCK_SIZE + 1);
+            memset(contenido, 0, BLOCK_SIZE + 1);
+            fread(contenido, sizeof(char), BLOCK_SIZE, bloque_fisico_file);
+            fclose(bloque_fisico_file);
+
+
+            // --- Hash ---
+            char* hash = crypto_md5(contenido, BLOCK_SIZE);
+            log_info(log_storage, "HASH : %s", hash);
+
+            // --- Guardar o actualizar el hash ---
+            char* key_bloque_fisico = malloc(20);
+            strcpy(key_bloque_fisico, "block");
+            if(bloque_fisico<1000){
+                if(bloque_fisico<100){
+                    if(bloque_fisico<10){
+                        strcat(key_bloque_fisico, "0");
+                    }
+                    strcat(key_bloque_fisico, "0");
+                }
+                strcat(key_bloque_fisico, "0");
+            }
+            char* index_str_2 = string_itoa(bloque_fisico);
+            strcat(key_bloque_fisico, index_str_2);
+            free(index_str_2);
+            t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+            config_set_value(hash_config, key_bloque_fisico, hash);
+            config_save(hash_config);
+            config_destroy(hash_config);
+            free(contenido);
+            free(key_bloque_fisico);
+
             enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
         }
     }
