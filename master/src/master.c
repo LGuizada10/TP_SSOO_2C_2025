@@ -357,6 +357,8 @@ void comunicacion_con_worker(int* socket_w){
         switch(cod){
             case HANDSHAKE_MASTER_QUERY_CONTROL:{
                 t_buffer* b = recibir_buffer(*sock_cliente);
+                //agregamos el char msj que no se extraia
+                char* msj_holis = extraer_string_buffer(b);
                 char* path = extraer_string_buffer(b);
                 int prio = extraer_int_buffer(b);
                 free(b);
@@ -375,6 +377,8 @@ void comunicacion_con_worker(int* socket_w){
                 pthread_t th;
                 pthread_create(&th,NULL,(void*)comunicacion_con_query_control,sock_cliente);
                 pthread_detach(th);
+                //enviar query a worker ESTO DEPENDERIA DE LA PRIORIDAD
+                //TODO
             } break;
             case HANDSHAKE_MASTER_WORKER:{
                 t_buffer* b = recibir_buffer(*sock_cliente);

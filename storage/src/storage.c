@@ -243,7 +243,7 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     log_info(log_storage, "##<%d> - Bloque Lógico Leído <%s>:<%s> - Número de Bloque: <%d>", query_id_lectura, nombre_file_lectura, tag_lectura, numero_bloque_logico_lectura);
     log_info(log_storage, "data leida: %s", data_leida);
     fclose(archivo_bloque_logico_lectura);
-//    enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
+    enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
     free(data_leida);
 }
 
@@ -896,38 +896,7 @@ int main(int argc, char* argv[]) {
     int fd_storage = iniciar_servidor(PUERTO_ESCUCHA, log_storage, "SERVIDOR STORAGE");
     log_info(log_storage, "SE CREA EL SERVIDOR STORAGE");
     inicializar_el_fs ( );
-    // -------------- PRUEBAS ---------------
-    
-    // Crear un archivo y asignarle un tag
-    funcion_para_create_file("archivo_prueba", "tag_prueba");
-
-    // Truncar el archivo a 2 bloques lógicos
-    if (truncate_file("archivo_prueba", "tag_prueba", 2 * BLOCK_SIZE, 1)) {
-        log_info(log_storage, "Archivo truncado a 2 bloques lógicos");
-    } else {
-        log_info(log_storage, "Error al truncar el archivo");
-    }
-
-    // Escribir el mismo contenido en ambos bloques lógicos
-    void* contenido_duplicado = "este texto estaba duplicado pero ya no deberia de estarlo";
-    escribir_bloque(1, "archivo_prueba", "tag_prueba", 0, contenido_duplicado, NULL);
-    escribir_bloque(1, "archivo_prueba", "tag_prueba", 1, contenido_duplicado, NULL);
-
-    // Leer los bloques para verificar que tienen el mismo contenido (opcional)
-    lectura(1, "archivo_prueba", "tag_prueba", 0, NULL);
-    lectura(1, "archivo_prueba", "tag_prueba", 1, NULL);
-
-    // Commitear el tag para que se realice la deduplicación
-    if (commitear_tag("archivo_prueba", "tag_prueba", 1)) {
-        log_info(log_storage, ":D COMMIT TAG HECHO");
-    } else {
-        log_info(log_storage, "NO SE HIZO UN CARAIO del COMMIT TAG");
-    }
-
-    // ---------- PRUEBAS -----------------------
-    //creacion_de_hilos_para_escuchar_workers(fd_storage);
-
-    
+    creacion_de_hilos_para_escuchar_workers(fd_storage);
     pthread_mutex_destroy(&mutex_global_bitmap);
     pthread_mutex_destroy(&mutex_global_blocks_hash_index);
     pthread_mutex_destroy(&mutex_global_files_metadata);
@@ -1605,7 +1574,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
         config_destroy(hash_config);
         free(key_new_bloque_fisico);
         free(contenido_new);
-        //enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
+        enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
         free(ruta_bloque_logico_especifico);
         free(nuevo_bloque_path_bloque_logico);
     } else {
