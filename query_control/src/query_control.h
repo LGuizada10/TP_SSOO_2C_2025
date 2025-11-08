@@ -6,13 +6,13 @@
 
 // -------------------- VARIABLES GLOBALES --------------------
 
- t_log* log_qc;
- t_config* config_qc;
+ extern t_log* log_qc;
+ extern t_config* config_qc;
 
- char* IP_MASTER;
- char* PUERTO_MASTER;
+ extern char* IP_MASTER;
+ extern char* PUERTO_MASTER;
 
- int fd_master;
+ extern int fd_master;
 
 // -------------------- FUNCIONES --------------------
 

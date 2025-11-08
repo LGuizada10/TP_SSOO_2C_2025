@@ -1,6 +1,13 @@
 #include "query_control.h"
 
+// Definición de variables globales (una sola vez en todo el proyecto)
+t_log* log_qc = NULL;
+t_config* config_qc = NULL;
 
+char* IP_MASTER = NULL;
+char* PUERTO_MASTER = NULL;
+
+int fd_master = -1;
 
 // -----------------------------------------------------------------------------
 // INICIALIZACIÓN
@@ -65,22 +72,25 @@ void conectarse_a_master(char* path_query, int prioridad) {
             }
 
             case QC_MSG_READ: {
-                t_buffer* buffer_read = recibir_buffer(fd_master);
-                if (!buffer_read) cerrar_ordenado("Error recibiendo lectura");
-
-                char* file = extraer_string_buffer(buffer_read);
-                char* tag  = extraer_string_buffer(buffer_read);
-                char* cont = extraer_string_buffer(buffer_read);
-
-                log_info(log_qc, "## Lectura realizada: Archivo %s:%s, contenido: %s",
-                         file, tag, cont);
-
-                free(file);
-                free(tag);
-                free(cont);
-                free(buffer_read);
-                break;
-            }
+                t_buffer* buffer_msg_read = recibir_buffer(fd_master);
+                if (!buffer_msg_read) { cerrar_ordenado("Error recibiendo lectura"); }
+            
+                int size = extraer_int_buffer(buffer_msg_read);
+                if (size <= 0) {
+                    log_error(log_qc, "Error: tamaño inválido de lectura (%d)", size);
+                    free(buffer_msg_read);
+                    break;
+                }
+            
+                void* contenido = extraer_buffer(buffer_msg_read);
+            
+                log_info(log_qc, "## Lectura recibida (%d bytes): \"%.*s\"",
+                         size, size, (char*)contenido);
+            
+                free(contenido);
+                free(buffer_msg_read);
+            } break;
+            
 
             case QC_MSG_FIN: {
                 t_buffer* buffer_fin = recibir_buffer(fd_master);

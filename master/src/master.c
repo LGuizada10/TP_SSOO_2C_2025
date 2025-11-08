@@ -232,48 +232,57 @@ static void aging_ready(void){
     }
 }
 
-static void comunicacion_con_worker(int* socket_w){
+static void comunicacion_con_worker(int* socket_w) {
     int sock_w = *(int*)socket_w;
-    global_socket_worker_busqueda = sock_w;
     bool key = true;
+
     while (key) {
         op_code cod_op_w = recibir_operacion(sock_w);
+
         if (cod_op_w == -1) {
             manejar_desconexion_worker(sock_w);
             close(sock_w);
             break;
         }
 
-        log_info(log_master, "Codigo de operacion WORKER: %d", cod_op_w);
+        log_info(log_master, "Código de operación recibido del Worker (%d): %d", sock_w, cod_op_w);
 
+        global_socket_worker_busqueda = sock_w;
         t_worker* w = list_find(lista_workers, match_worker_by_socket);
 
         switch (cod_op_w) {
         case LECTURA_BLOQUE: {
-            t_buffer* b = recibir_buffer(sock_w);
-            int qid = extraer_int_buffer(b);
-            char* file = extraer_string_buffer(b);
-            char* tag  = extraer_string_buffer(b);
-            char* contenido = extraer_string_buffer(b);
-            free(b);
+            // Worker envía: int size + void* data
+            t_buffer* buffer = recibir_buffer(sock_w);
+            int size = extraer_int_buffer(buffer);
+            void* contenido = extraer_buffer(buffer);
 
-            global_id_query_busqueda = qid;
-            t_query* q = list_find(lista_querys, match_query_by_id);
-            if (q && w) {
-                log_info(log_master,
-                         "## Se envía un mensaje de lectura de la Query %d en el Worker %d al Query Control",
-                         q->id, w->id);
+            log_info(log_master,
+                     "## Worker %d envió resultado de lectura (%d bytes)",
+                     w ? w->id : -1, size);
 
-                t_buffer* bsend = crear_buffer();
-                cargar_string_al_buff(bsend, contenido);
-                t_paquete* p = crear_super_paquete(QC_MSG_READ, bsend);
-                enviar_paquete(p, q->socket_qc);
-                eliminar_paquete(p);
+            if (w && w->id_query >= 0) {
+                global_id_query_busqueda = w->id_query;
+                t_query* q = list_find(lista_querys, match_query_by_id);
+
+                if (q) {
+                    // Reenviar al Query Control
+                    t_buffer* bsend = crear_buffer();
+                    cargar_int_al_buff(bsend, size);
+                    cargar_void_al_buff(bsend, contenido);
+
+                    t_paquete* p = crear_super_paquete(QC_MSG_READ, bsend);
+                    enviar_paquete(p, q->socket_qc);
+                    eliminar_paquete(p);
+
+                    log_info(log_master,
+                             "## Se reenviaron %d bytes de lectura de Query %d al Query Control (socket %d)",
+                             size, q->id, q->socket_qc);
+                }
             }
 
-            free(file);
-            free(tag);
             free(contenido);
+            free(buffer);
         } break;
 
         case WORKER_FIN_QUERY: {
@@ -284,23 +293,27 @@ static void comunicacion_con_worker(int* socket_w){
             global_id_query_busqueda = qid;
             t_query* q = list_find(lista_querys, match_query_by_id);
             if (q && w) {
-                log_info(log_master, "## Se terminó la Query %d en el Worker %d", q->id, w->id);
+                log_info(log_master, "## Worker %d informó fin de Query %d", w->id, q->id);
 
                 t_buffer* bfin = crear_buffer();
                 cargar_string_al_buff(bfin, "OK");
                 t_paquete* p = crear_super_paquete(QC_MSG_FIN, bfin);
                 enviar_paquete(p, q->socket_qc);
                 eliminar_paquete(p);
+
                 q->estado = EXIT;
+                w->libre = true;
+                w->id_query = -1;
             }
         } break;
 
         default:
-            log_warning(log_master, "Operacion desconocida de Worker: %d", cod_op_w);
+            log_warning(log_master, "Operación desconocida de Worker: %d", cod_op_w);
             key = false;
         }
     }
 }
+
 
 /*──────────────────────────────────────────
  *          MANEJO DE CONEXIONES

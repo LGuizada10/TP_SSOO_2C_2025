@@ -214,7 +214,16 @@ void procesar_query(int query_id, char* query_path) {
     
     fclose(archivo_query);
     free(ruta_completa);
+    
+    t_buffer* bfin = crear_buffer();
+    cargar_int_al_buff(bfin, query_id);
+    t_paquete* paquete_fin = crear_super_paquete(WORKER_FIN_QUERY, bfin);
+    enviar_paquete(paquete_fin, fd_master);
+    eliminar_paquete(paquete_fin);
+
+
     log_info(log_worker, "Query %d finalizada", query_id);
+
 }
 
 t_instruction* parsear_instruccion(char* linea) {

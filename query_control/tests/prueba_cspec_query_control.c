@@ -98,8 +98,7 @@ context (test_query_control) {
 
             t_paquete* paquete = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL, buffer);
             mock_enviar_paquete(paquete, fd_master);
-            mock_eliminar_paquete(paquete);
-
+            eliminar_paquete(paquete);
             should_bool(mock_enviar_paquete_llamado) be equal to(true);
             log_destroy(log_qc);
         } end
