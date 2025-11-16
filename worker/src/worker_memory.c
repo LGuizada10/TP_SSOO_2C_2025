@@ -325,6 +325,22 @@ void enviar_delete_storage(char* file_name, char* tag) {
     
     // Storage no envía respuesta para DELETE aún (solo break en switch)
     log_info(log_worker, "DELETE enviado a storage para %s:%s", file_name, tag);
+
+    // Recibir respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ELIMINAR_TAG) {
+        t_buffer* buf_resp = recibir_buffer(fd_storage);
+        char* mensaje = extraer_string_buffer(buf_resp);
+        if(strcmp(mensaje, "OK") == 0) {
+            log_info(log_worker, "DELETE confirmado por storage para %s:%s", file_name, tag);
+        } else {
+            log_error(log_worker, "DELETE falló en storage: %s", mensaje);
+        }
+        free(mensaje);
+        free(buf_resp);
+    }else {
+            log_error(log_worker, "DELETE falló en storage");
+        }
 }
 
 void enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
@@ -341,6 +357,22 @@ void enviar_write_block_storage(char* file_name, char* tag, int block_number, vo
     eliminar_paquete(paquete);
     
     log_info(log_worker, "WRITE_BLOCK enviado a storage para %s:%s bloque %d", file_name, tag, block_number);
+
+    // Recibir respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ESCRITURA_BLOQUE) {
+        t_buffer* buf_resp = recibir_buffer(fd_storage);
+        char* mensaje = extraer_string_buffer(buf_resp);
+        if(strcmp(mensaje, "OK") == 0) {
+            log_info(log_worker, "WRITE confirmado por storage para %s:%s", file_name, tag);
+        } else {
+            log_error(log_worker, "WRITE falló en storage: %s", mensaje);
+        }
+        free(mensaje);
+        free(buf_resp);
+    }else {
+            log_error(log_worker, "WRITE falló en storage");
+        }
 }
 
 void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {

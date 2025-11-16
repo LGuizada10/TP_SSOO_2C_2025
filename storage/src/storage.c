@@ -57,7 +57,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             log_info(log_storage,"##Se conecta el Worker <%d> - Cantidad de Workers: <%d>", worker_id,cantidad_total_de_workers);
             
             pthread_mutex_lock(&mutex_cantidad_de_workers);
-            cantidad_total_de_workers++; 
+            cantidad_total_de_workers++;
             pthread_mutex_unlock(&mutex_cantidad_de_workers);
 
             // ENVIAR RESPUESTA AL WORKER
@@ -251,7 +251,7 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
 void eliminar_tag(char* path_file_name, char* nombre_tag, int* socket_del_worker, int query_id, char* file_name_eliminar) {
     struct stat st;
     if (stat(path_file_name, &st) != 0) {
-        enviar_respuesta_a_worker("Tag inexistente", socket_del_worker, ELIMINAR_TAG);
+        enviar_respuesta_a_worker("File inexistente", socket_del_worker, ELIMINAR_TAG);
         return;
     }
 
@@ -321,6 +321,8 @@ void eliminar_tag(char* path_file_name, char* nombre_tag, int* socket_del_worker
     // Eliminar el directorio del tag recursivamente hasta que no queden archivos
     eliminar_directorio_recursivo(path_tag);
     log_info(log_storage, "Tag '%s' eliminado correctamente.\n", nombre_tag);
+
+    enviar_respuesta_a_worker("OK", socket_del_worker, ELIMINAR_TAG);
 
     // Liberar memoria
     config_destroy(metadata);

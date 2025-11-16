@@ -434,7 +434,7 @@ int main(int argc,char* argv[]){
     pthread_create(&th_conex,NULL,(void*)manejar_conexiones_entrantes,NULL);
     pthread_detach(th_conex);
     pthread_create(&th_plan,NULL,(void*)planificador_corto_plazo,NULL);
-    pthread_create(&th_aging,NULL,(void*)aging_ready,NULL);
+    //pthread_create(&th_aging,NULL,(void*)aging_ready,NULL);
     pthread_join(th_plan,NULL);
     pthread_join(th_aging,NULL);
     return 0;
