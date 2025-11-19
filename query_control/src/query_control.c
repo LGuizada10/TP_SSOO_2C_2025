@@ -23,11 +23,9 @@ void conectarse_a_master(char* path_query, int prioridad){
         case QC_MSG_READ: {
             t_buffer* buffer_msg_read = recibir_buffer(fd_master);
             if (!buffer_msg_read) { cerrar_ordenado("Error recibiendo lectura"); }
-            char* file = extraer_string_buffer(buffer_msg_read);
-            char* tag  = extraer_string_buffer(buffer_msg_read);
-            char* cont = extraer_string_buffer(buffer_msg_read);
-            log_info(log_qc, "## Lectura realizada: Archivo %s:%s, contenido: %s", file, tag, cont); // obligatorio
-            free(file); free(tag); free(cont);
+            char* contenido = extraer_string_buffer(buffer_msg_read);
+            log_info(log_qc, "## Lectura realizada: %s", contenido); // obligatorio
+            free(contenido);
             free(buffer_msg_read);
         } break;
 
@@ -83,10 +81,18 @@ void cerrar_ordenado(const char* motivo) {
 void sig_handler(int sig) { (void)sig; cerrar_ordenado("Interrumpida por usuario"); }
 
 int main(int argc, char* argv[]) {
+    if(argc < 4) {
+        printf("Uso: %s <archivo_config> <query_file> <prioridad>\n", argv[0]);
+        printf("Ejemplo: %s query_ctrl.config query_test_lru.txt 5\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    
     signal(SIGINT,  sig_handler);
     signal(SIGTERM, sig_handler);
 
     inicializar_query_control(argv[1]);
     log_info(log_qc,"Iniciado Query Control");
     conectarse_a_master(argv[2], atoi(argv[3]));
+    
+    return 0;
 }

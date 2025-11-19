@@ -123,7 +123,7 @@ void enviar_delete_storage(char* file_name, char* tag);
 void enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data);
 void* recibir_read_block_storage(char* file_name, char* tag, int block_number);
 
-void enviar_resultado_read_master(void* data, int size);
+void enviar_resultado_read_master(char* file_name, char* tag, void* data, int size);
 void manejar_comunicacion_master(void);
 
 // Utilidades

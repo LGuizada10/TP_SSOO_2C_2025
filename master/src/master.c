@@ -292,6 +292,18 @@ static void comunicacion_con_worker(int* socket_w){
                 enviar_paquete(p, q->socket_qc);
                 eliminar_paquete(p);
                 q->estado = EXIT;
+                
+                // LIBERAR EL WORKER para que pueda tomar otra query
+                w->libre = true;
+                w->id_query = -1;
+                
+                pthread_mutex_lock(&mutex_workers_libres);
+                queue_push(cola_workers_libres, w);
+                pthread_mutex_unlock(&mutex_workers_libres);
+                
+                sem_post(&sem_worker_disponible);
+                
+                log_info(log_master, "## Worker %d liberado y listo para nueva query", w->id);
             }
         } break;
 
@@ -315,8 +327,11 @@ static void comunicacion_con_worker(int* socket_w){
         switch(cod){
             case HANDSHAKE_MASTER_QUERY_CONTROL:{
                 t_buffer* b = recibir_buffer(*sock_cliente);
+                char* mensaje = extraer_string_buffer(b);  // Extraer mensaje de handshake
                 char* path = extraer_string_buffer(b);
                 int prio = extraer_int_buffer(b);
+                log_info(log_master,"Handshake QC recibido: %s", mensaje);
+                free(mensaje);
                 free(b);
                 t_query* q = crear_estructura_query(path,prio,*sock_cliente);
                 pthread_mutex_lock(&mutex_lista_workers);

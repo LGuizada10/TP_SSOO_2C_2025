@@ -1,5 +1,6 @@
 #include "./worker.h"
 #include <signal.h>
+#include <stdbool.h>
 
 t_log* log_worker;
 t_config* config_worker;
@@ -23,9 +24,14 @@ int worker_id;
 t_internal_memory* internal_memory;
 int current_query_id;
 
+// Mutex para evitar ejecución concurrente de queries en el mismo Worker
+pthread_mutex_t mutex_query_execution = PTHREAD_MUTEX_INITIALIZER;
+
 // Prototipos para cleanup
 void cleanup_worker();
 void signal_handler(int signum);
+bool verificar_conexion_storage();
+void reconectar_storage();
 
 void comenzar_archivo_configuracion(char* configuracion){
     log_worker = iniciar_logger("worker.log","WORKER", LOG_LEVEL_INFO);
@@ -47,6 +53,40 @@ void iniciar_config_worker(char* ruta_config){
     ALGORITMO_REEMPLAZO = config_get_string_value(config_worker, "ALGORITMO_REEMPLAZO");
     PATH_SCRIPTS = config_get_string_value(config_worker, "PATH_SCRIPTS");
     LOG_LEVEL = config_get_int_value(config_worker, "LOG_LEVEL");
+}
+
+bool verificar_conexion_storage() {
+    // Verificar si fd_storage es válido enviando un mensaje pequeño
+    // Si falla, devolver false
+    if (fd_storage <= 0) {
+        return false;
+    }
+    
+    // Intentar verificar la conexión con fcntl
+    int error = 0;
+    socklen_t len = sizeof(error);
+    int retval = getsockopt(fd_storage, SOL_SOCKET, SO_ERROR, &error, &len);
+    
+    if (retval != 0 || error != 0) {
+        log_warning(log_worker, "Conexión con Storage inválida (fd=%d, error=%d)", fd_storage, error);
+        return false;
+    }
+    
+    return true;
+}
+
+void reconectar_storage() {
+    log_info(log_worker, "Reconectando a Storage...");
+    
+    // Cerrar conexión antigua si existe
+    if (fd_storage > 0) {
+        close(fd_storage);
+        fd_storage = -1;
+    }
+    
+    // Reconectar
+    conectarse_a_storage(worker_id);
+    log_info(log_worker, "Reconexión a Storage exitosa");
 }
 
 void conectarse_a_storage(int id_worker){
@@ -171,7 +211,17 @@ void manejar_comunicacion_master(){
 }
 
 void procesar_query(int query_id, char* query_path) {
+    // BLOQUEAR: Solo una query a la vez en este Worker
+    pthread_mutex_lock(&mutex_query_execution);
+    log_info(log_worker, "## Query %d: Adquirió el lock de ejecución", query_id);
+    
     current_query_id = query_id; // Establecer ID actual para logs
+    
+    // Verificar y reconectar a Storage si es necesario
+    if (!verificar_conexion_storage()) {
+        log_warning(log_worker, "Conexión con Storage perdida, reconectando...");
+        reconectar_storage();
+    }
     
     // Construir ruta completa del archivo
     char* ruta_completa = malloc(strlen(PATH_SCRIPTS) + strlen(query_path) + 2);
@@ -181,6 +231,7 @@ void procesar_query(int query_id, char* query_path) {
     if(!archivo_query) {
         log_error(log_worker, "No se pudo abrir el archivo de query: %s", ruta_completa);
         free(ruta_completa);
+        pthread_mutex_unlock(&mutex_query_execution);
         return;
     }
     
@@ -215,6 +266,19 @@ void procesar_query(int query_id, char* query_path) {
     fclose(archivo_query);
     free(ruta_completa);
     log_info(log_worker, "Query %d finalizada", query_id);
+    
+    // Notificar al Master que la query terminó
+    t_buffer* buffer_fin = crear_buffer();
+    cargar_int_al_buff(buffer_fin, query_id);
+    t_paquete* paquete_fin = crear_super_paquete(WORKER_FIN_QUERY, buffer_fin);
+    enviar_paquete(paquete_fin, fd_master);
+    eliminar_paquete(paquete_fin);
+    
+    log_info(log_worker, "## Query %d: Notificación de finalización enviada al Master", query_id);
+    
+    // DESBLOQUEAR: Permitir que otra query se ejecute en este Worker
+    pthread_mutex_unlock(&mutex_query_execution);
+    log_info(log_worker, "## Query %d: Liberó el lock de ejecución", query_id);
 }
 
 t_instruction* parsear_instruccion(char* linea) {
@@ -420,7 +484,7 @@ void ejecutar_read(char* file_name, char* tag, int address, int size) {
     algoritmo_lru_actualizar(page);
     
     // Enviar resultado al master
-    enviar_resultado_read_master(data, size);
+    enviar_resultado_read_master(file_name, tag, data, size);
     
     free(data);
     log_info(log_worker, "READ completado en página %d offset %d", page_number, offset);

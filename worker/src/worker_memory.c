@@ -303,6 +303,8 @@ void enviar_commit_storage(char* file_name, char* tag) {
         char* mensaje = extraer_string_buffer(buf_resp);
         if(strcmp(mensaje, "OK") == 0) {
             log_info(log_worker, "COMMIT confirmado por storage para %s:%s", file_name, tag);
+        } else if(strcmp(mensaje, "NO") == 0) {
+            log_info(log_worker, "COMMIT: Tag %s:%s ya estaba commited (sin cambios)", file_name, tag);
         } else {
             log_error(log_worker, "COMMIT falló en storage: %s", mensaje);
         }
@@ -341,6 +343,23 @@ void enviar_write_block_storage(char* file_name, char* tag, int block_number, vo
     eliminar_paquete(paquete);
     
     log_info(log_worker, "WRITE_BLOCK enviado a storage para %s:%s bloque %d", file_name, tag, block_number);
+    
+    // Esperar respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ESCRITURA_BLOQUE) {
+        t_buffer* buffer_respuesta = recibir_buffer(fd_storage);
+        char* mensaje = extraer_string_buffer(buffer_respuesta);
+        free(buffer_respuesta);
+        
+        if(strcmp(mensaje, "OK") == 0) {
+            log_info(log_worker, "WRITE_BLOCK confirmado por storage para %s:%s bloque %d", file_name, tag, block_number);
+        } else {
+            log_error(log_worker, "WRITE_BLOCK falló: %s", mensaje);
+        }
+        free(mensaje);
+    } else {
+        log_error(log_worker, "Error al recibir respuesta de WRITE_BLOCK");
+    }
 }
 
 void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
@@ -376,16 +395,24 @@ void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
 
 // ========================== COMUNICACION CON MASTER ==========================
 
-void enviar_resultado_read_master(void* data, int size) {
-    t_buffer* buffer = crear_buffer();
-    cargar_int_al_buff(buffer, size);
-    cargar_void_al_buff(buffer, data);
+void enviar_resultado_read_master(char* file_name, char* tag, void* data, int size) {
+    // Convertir data a string para enviar al Master
+    char* contenido = malloc(size + 1);
+    memcpy(contenido, data, size);
+    contenido[size] = '\0';
     
-    t_paquete* paquete = crear_super_paquete(LECTURA_BLOQUE, buffer);
+    t_buffer* buffer = crear_buffer();
+    cargar_int_al_buff(buffer, current_query_id);
+    cargar_string_al_buff(buffer, file_name);
+    cargar_string_al_buff(buffer, tag);
+    cargar_string_al_buff(buffer, contenido);
+    
+    t_paquete* paquete = crear_super_paquete(WORKER_ENVIA_LECTURA, buffer);
     enviar_paquete(paquete, fd_master);
     eliminar_paquete(paquete);
     
-    log_info(log_worker, "Resultado de READ enviado al Master (%d bytes)", size);
+    free(contenido);
+    log_info(log_worker, "Resultado de READ enviado al Master para %s:%s (%d bytes)", file_name, tag, size);
 }
 
 

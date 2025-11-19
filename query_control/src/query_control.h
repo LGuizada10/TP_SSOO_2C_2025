@@ -5,7 +5,7 @@ t_log* log_qc;
 t_config* config_qc;
 
 char* IP_MASTER;
-int PUERTO_MASTER;
+char* PUERTO_MASTER;
 // int LOG_LEVEL;
 
 
