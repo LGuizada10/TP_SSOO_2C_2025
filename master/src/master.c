@@ -148,19 +148,38 @@ static t_worker* pop_worker_libre(void){
  *          AGING
  *──────────────────────────────────────────*/
 static void aging_ready(void){
-    while(!finalizar_master && TIEMPO_AGING>0){
-        usleep(TIEMPO_AGING*1000);
-        pthread_mutex_lock(&mutex_cola_ready);
-        for(int i=0;i<queue_size(cola_ready);i++){
-            t_query* q = list_get(cola_ready->elements,i);
-            if(q->prioridad>0){
-                int anterior = q->prioridad;
-                q->prioridad--;
-                log_info(log_master,"## %d Cambio de prioridad: %d - %d",q->id,anterior,q->prioridad);
+    pthread_mutex_lock(&mutex_aging);
+    
+    while(!finalizar_master && TIEMPO_AGING > 0){
+        // Calcular timeout absoluto
+        struct timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        
+        // Agregar TIEMPO_AGING en milisegundos
+        long nanosec = timeout.tv_nsec + (TIEMPO_AGING * 1000000L);
+        timeout.tv_sec += nanosec / 1000000000L;
+        timeout.tv_nsec = nanosec % 1000000000L;
+        
+        // Esperar con timeout (no espera activa)
+        int ret = pthread_cond_timedwait(&cond_aging, &mutex_aging, &timeout);
+        
+        // Si se desperto por timeout (ETIMEDOUT), aplicar aging
+        if(ret == ETIMEDOUT){
+            pthread_mutex_lock(&mutex_cola_ready);
+            for(int i = 0; i < queue_size(cola_ready); i++){
+                t_query* q = list_get(cola_ready->elements, i);
+                if(q->prioridad > 0){
+                    int anterior = q->prioridad;
+                    q->prioridad--;
+                    log_info(log_master, "## %d Cambio de prioridad: %d - %d", q->id, anterior, q->prioridad);
+                }
             }
+            pthread_mutex_unlock(&mutex_cola_ready);
         }
-        pthread_mutex_unlock(&mutex_cola_ready);
+        // Si se desperto por signal (ret == 0), verificar finalizar_master
     }
+    
+    pthread_mutex_unlock(&mutex_aging);
 }
 
 /* ────────────────────────────────
@@ -400,6 +419,8 @@ void iniciar_mutex(void){
     pthread_mutex_init(&mutex_lista_querys,NULL);
     pthread_mutex_init(&mutex_lista_workers,NULL);
     pthread_mutex_init(&mutex_workers_libres,NULL);
+    pthread_mutex_init(&mutex_aging,NULL);
+    pthread_cond_init(&cond_aging,NULL);
 }
 
 void iniciar_sem(void){

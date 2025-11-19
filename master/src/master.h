@@ -52,6 +52,10 @@ pthread_mutex_t mutex_cola_exit;
 pthread_mutex_t mutex_lista_workers;
 pthread_mutex_t mutex_workers_libres;
 pthread_mutex_t mutex_lista_querys;
+pthread_mutex_t mutex_aging;
+
+// Variables de condicion
+pthread_cond_t cond_aging;
 
 // Semáforos
 sem_t sem_query_ready;
