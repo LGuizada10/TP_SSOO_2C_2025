@@ -92,11 +92,3 @@ $(DEPS): $$(shell find $$(patsubst %lib/,%src/,$$(dir $$@)) -iname "*.c" -or -in
 
 $(sort $(dir $(OUT) $(OBJS))):
 	mkdir -pv $@
-
-.PHONY: test
-test:
-	@gcc -g -Wall -DDEBUG -fdiagnostics-color=always \
-		-I../utils/src -I./src -I/usr/local/include \
-		src/prueba_cspec_master.c src/master.c -L../utils/lib -lutils \
-		-lcommons -lpthread -lcspecs -o tests/master_tests
-	@./tests/master_tests

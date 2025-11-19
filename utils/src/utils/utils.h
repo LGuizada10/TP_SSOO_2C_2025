@@ -123,6 +123,6 @@ t_buffer* recibir_buffer(int socket_cliente);
 // OTRAS FUNCIONES
 char* op_code_to_string(op_code code);
 char* array_to_string(char** array);
-
-
+char* list_to_string(t_list* lista) ;
+char** list_to_array(t_list* lista);
 #endif

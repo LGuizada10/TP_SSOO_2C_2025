@@ -3,7 +3,7 @@
 
 #define _READLINE_READLINE_H
 #define _READLINE_HISTORY_H
-#define _READLINE_H_
+#define _READLINEH
 
 #include "../../utils/src/utils/utils.h"
 
@@ -17,7 +17,7 @@ typedef enum{
 
 typedef struct {
     int id;
-    char path[PATH_MAX];     
+    char path[PATH_MAX];
     int prioridad;
     t_estado estado;
     int socket_qc;           // para reenviar lecturas/fin
@@ -63,10 +63,10 @@ int TIEMPO_AGING;
 char* PUERTO_ESCUCHA;
 
 // Otros
-   static void planificador_corto_plazo(void);
-   static void asignar_query_a_worker(t_query* q, t_worker* w);
-   static t_worker* pop_worker_libre(void);
-   static void manejar_conexiones_entrantes(void);
-   static void comunicacion_con_query_control(int* socket_qc);
-   static void comunicacion_con_worker(int* socket_w);
+static void planificador_corto_plazo(void);
+static void asignar_query_a_worker(t_query* q, t_worker* w);
+static t_worker* pop_worker_libre(void);
+static void manejar_conexiones_entrantes(void);
+static void comunicacion_con_query_control(int* socket_qc);
+static void comunicacion_con_worker(int* socket_w);
 #endif
