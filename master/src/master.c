@@ -185,27 +185,46 @@ static void aging_ready(void){
 /* ────────────────────────────────
    Globals auxiliares para búsquedas
    ──────────────────────────────── */
-   static int global_socket_qc_busqueda;
-   static int global_socket_worker_busqueda;
-   static int global_id_query_busqueda;
+//    static int global_socket_qc_busqueda;
+//    static int global_socket_worker_busqueda;
+//    static int global_id_query_busqueda;
 
 /* ────────────────────────────────
    Funciones auxiliares para list_find
    ──────────────────────────────── */
-   bool match_qc_by_socket(void* element) {
-    t_query* q = (t_query*) element;
-    return q->socket_qc == global_socket_qc_busqueda;
-    }
 
-    bool match_worker_by_socket(void* element) {
-        t_worker* w = (t_worker*) element;
-        return w->socket_worker == global_socket_worker_busqueda;
-    }
-
-    bool match_query_by_id(void* element) {
+//    * t_person* find_by_name_contains(t_list* people, char* substring) {
+// 	*     bool _name_contains(void* ptr) {
+// 	*         t_person* person = (t_person*) ptr;
+// 	*         return string_contains(person->name, substring);
+// 	*     }
+// 	*     return list_find(people, _name_contains);
+// 	* }
+   t_query* buscar_query_por_socket(t_list* queries, int socket_q){
+        bool match_qc_by_socket(void* element) {
         t_query* q = (t_query*) element;
-        return q->id == global_id_query_busqueda;
-    }
+        return q->socket_qc == socket_q;
+        }
+    return list_find(queries, match_qc_by_socket);
+   }
+   
+    t_worker* buscar_worker_por_socket(t_list* workers, int socket_w){
+        bool match_worker_by_socket(void* element) {
+        t_worker* w = (t_worker*) element;
+        return w->socket_worker == socket_w;
+        }
+    return list_find(workers, match_worker_by_socket);
+   }
+
+
+    t_query* buscar_query_por_id(t_list* queries, int id_q){
+        bool match_qc_by_id(void* element) {
+        t_query* q = (t_query*) element;
+        return q->id == id_q;
+        }
+    return list_find(queries, match_qc_by_id);
+   }
+    
 
 
 /* ────────────────────────────────
@@ -229,14 +248,14 @@ static void aging_ready(void){
 
    static void comunicacion_con_query_control(int* socket_qc){
     int sock_qc = *(int*)socket_qc;
-    global_socket_qc_busqueda = sock_qc;
+    // global_socket_qc_busqueda = sock_qc;
     bool conectado = true;
     while(conectado){
         op_code cod = recibir_operacion(sock_qc);
         if(cod == -1){
             // desconexión
             pthread_mutex_lock(&mutex_lista_querys);
-            t_query* q = list_find(lista_querys, match_qc_by_socket);
+            t_query* q = buscar_query_por_socket(lista_querys, sock_qc);
             pthread_mutex_unlock(&mutex_lista_querys);
             if(q){
                 log_info(log_master,"## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
@@ -253,7 +272,7 @@ static void aging_ready(void){
 
 static void comunicacion_con_worker(int* socket_w){
     int sock_w = *(int*)socket_w;
-    global_socket_worker_busqueda = sock_w;
+    // global_socket_worker_busqueda = sock_w;
     bool key = true;
     while (key) {
         op_code cod_op_w = recibir_operacion(sock_w);
@@ -265,7 +284,7 @@ static void comunicacion_con_worker(int* socket_w){
 
         log_info(log_master, "Codigo de operacion WORKER: %d", cod_op_w);
 
-        t_worker* w = list_find(lista_workers, match_worker_by_socket);
+        t_worker* w = buscar_worker_por_socket(lista_workers, sock_w);
 
         switch (cod_op_w) {
         case WORKER_ENVIA_LECTURA: {
@@ -276,8 +295,8 @@ static void comunicacion_con_worker(int* socket_w){
             char* contenido = extraer_string_buffer(b);
             free(b);
 
-            global_id_query_busqueda = qid;
-            t_query* q = list_find(lista_querys, match_query_by_id);
+            // global_id_query_busqueda = qid;
+            t_query* q = buscar_query_por_id(lista_querys, qid);
             if (q && w) {
                 log_info(log_master,
                          "## Se envía un mensaje de lectura de la Query %d en el Worker %d al Query Control",
@@ -300,8 +319,8 @@ static void comunicacion_con_worker(int* socket_w){
             int qid = extraer_int_buffer(b);
             free(b);
 
-            global_id_query_busqueda = qid;
-            t_query* q = list_find(lista_querys, match_query_by_id);
+            // global_id_query_busqueda = qid;
+            t_query* q = buscar_query_por_id(lista_querys, qid);
             if (q && w) {
                 log_info(log_master, "## Se terminó la Query %d en el Worker %d", q->id, w->id);
 
