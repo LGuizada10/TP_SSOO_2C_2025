@@ -69,21 +69,15 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             char* creacion_tag = extraer_string_buffer(buffer_creacion_file);
 
             usleep(RETARDO_OPERACION * 1000);
-
-            funcion_para_create_file (nombre_file, creacion_tag);
+            if( funcion_para_create_file (nombre_file, creacion_tag)){
+                enviar_respuesta_a_worker("OK", socket_del_worker, CREACION_FILE);
+            }else{
+                enviar_respuesta_a_worker("File / Tag inexistente",socket_del_worker,CREACION_FILE);
+            }
+            
             log_info(log_storage,"##<%d> - File Creado <%s>:<%s>", query_Id,nombre_file,creacion_tag);
             free(nombre_file);
-            free(creacion_tag);
-
-            t_buffer* buffer_respuesta_creacion_file = crear_buffer();
-            cargar_string_al_buff(buffer_respuesta_creacion_file, "OK");
-            t_paquete* paquete_respuesta_creacion_file = crear_super_paquete(CREACION_FILE, buffer_respuesta_creacion_file);
-            enviar_paquete(paquete_respuesta_creacion_file, *socket_del_worker);
-            eliminar_paquete(paquete_respuesta_creacion_file);
-
-            
-
-            
+            free(creacion_tag);         
             break;
         case TRUNCADO_ARCHIVO:
             t_buffer* buffer_truncado = recibir_buffer(*socket_del_worker);
@@ -712,19 +706,19 @@ void crear_bloque_inicial() {
     free(hash);
     free(contenido);
 }
-void funcion_para_create_file(char* nombre_file, char* tag) {
+bool funcion_para_create_file(char* nombre_file, char* tag) {
 
     pthread_mutex_lock(&mutex_global_files_metadata);
 
     // --- Construir rutas ---
     char* ruta_file = construir_ruta(path_files_dir, nombre_file);
     char* ruta_tag = construir_ruta(ruta_file, tag);
-    char* ruta_metadata = construir_ruta(ruta_tag, "metadata.config");
     char* ruta_logical_blocks = construir_ruta(ruta_tag, "logical_blocks");
-
-    // --- Verificar si el archivo ya existe ---
-    if (access(ruta_metadata, F_OK) == 0) {
-        // Cargar la metadata existente
+    char* ruta_metadata = construir_ruta(ruta_tag, "metadata.config");
+    // Verificar si el directorio file existe, si existe, retornara un false. 
+    if (access(ruta_file, F_OK) == 0) {
+        // El directorio del file ya existe
+        pthread_mutex_unlock(&mutex_global_files_metadata);
         t_config* metadata_config = config_create(ruta_metadata);
         if (metadata_config == NULL) {
             pthread_mutex_unlock(&mutex_global_files_metadata);
@@ -750,47 +744,52 @@ void funcion_para_create_file(char* nombre_file, char* tag) {
         dictionary_put(global_files_metadata, nombre_file, file);
 
         config_destroy(metadata_config);
-
-
-    } else {
-        // --- Crear nuevo archivo ---
-
-        crear_directorio(ruta_file);
-        crear_directorio(ruta_tag);
-        crear_directorio(ruta_logical_blocks);
-
-        // Crear y configurar metadata nueva
-        FILE* archivo_metadata = fopen(ruta_metadata, "w");
-        if (archivo_metadata == NULL) {
-            pthread_mutex_unlock(&mutex_global_files_metadata);
-        }
-
-        fclose(archivo_metadata);
-
-        t_config* metadata_config = config_create(ruta_metadata);
-        config_set_value(metadata_config, "TAMANIO", "0");
-        config_set_value(metadata_config, "ESTADO", "WORK_IN_PROGRESS");
-        config_set_value(metadata_config, "BLOQUES", "[]");
-        config_save(metadata_config);
-        config_destroy(metadata_config);
-
-        // Crear estructuras internas
-        t_file* file = malloc(sizeof(t_file));
-        file->file_name = strdup(nombre_file);
-        file->tags = dictionary_create();
-        pthread_mutex_init(&file->mutex_tags_map, NULL);
-
-        t_tag_metadata* tag_metadata = malloc(sizeof(t_tag_metadata));
-        tag_metadata->tag_name = strdup(tag);
-        tag_metadata->size = 0;
-        tag_metadata->status = WORK_IN_PROGRESS;
-        tag_metadata->physical_blocks = list_create();
-        pthread_mutex_init(&tag_metadata->mutex_metadata, NULL);
-
-        dictionary_put(file->tags, tag, tag_metadata);
-        dictionary_put(global_files_metadata, nombre_file, file);
-
+    
+        free(ruta_file);
+        free(ruta_tag);
+        free(ruta_metadata);
+        free(ruta_logical_blocks);
+        return false;
     }
+
+    // --- Crear nuevo archivo ---
+
+    crear_directorio(ruta_file);
+    crear_directorio(ruta_tag);
+    crear_directorio(ruta_logical_blocks);
+
+    // Crear y configurar metadata nueva
+    FILE* archivo_metadata = fopen(ruta_metadata, "w");
+    if (archivo_metadata == NULL) {
+        pthread_mutex_unlock(&mutex_global_files_metadata);
+    }
+
+    fclose(archivo_metadata);
+
+    t_config* metadata_config = config_create(ruta_metadata);
+    config_set_value(metadata_config, "TAMANIO", "0");
+    config_set_value(metadata_config, "ESTADO", "WORK_IN_PROGRESS");
+    config_set_value(metadata_config, "BLOQUES", "[]");
+    config_save(metadata_config);
+    config_destroy(metadata_config);
+
+    // Crear estructuras internas
+    t_file* file = malloc(sizeof(t_file));
+    file->file_name = strdup(nombre_file);
+    file->tags = dictionary_create();
+    pthread_mutex_init(&file->mutex_tags_map, NULL);
+
+    t_tag_metadata* tag_metadata = malloc(sizeof(t_tag_metadata));
+    tag_metadata->tag_name = strdup(tag);
+    tag_metadata->size = 0;
+    tag_metadata->status = WORK_IN_PROGRESS;
+    tag_metadata->physical_blocks = list_create();
+    pthread_mutex_init(&tag_metadata->mutex_metadata, NULL);
+
+    dictionary_put(file->tags, tag, tag_metadata);
+    dictionary_put(global_files_metadata, nombre_file, file);
+
+
 
     pthread_mutex_unlock(&mutex_global_files_metadata);
 
@@ -798,6 +797,7 @@ void funcion_para_create_file(char* nombre_file, char* tag) {
     free(ruta_tag);
     free(ruta_metadata);
     free(ruta_logical_blocks);
+    return true;
 }
 
 int main(int argc, char* argv[]) {
@@ -848,7 +848,7 @@ char* buscar_directorio(char* base_path, char* padre, char* objetivo) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
-        char subruta[PATH_MAX];
+        char subruta[2048];
         snprintf(subruta, sizeof(subruta), "%s/%s", ruta, entry->d_name);
 
         struct stat st;
@@ -1081,7 +1081,6 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
 
             link(block0, ruta_nuevo_bloque);
             list_add(lista_bloques_fisicos_truncate,"0");
-            //array_bloques_fisicos[i + cant_bloques_previos]= 0; // [0,0,0,0,0,0,0,0]
             log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0);
             free(block0);
             free(ruta_nuevo_bloque);
