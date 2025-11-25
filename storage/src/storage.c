@@ -1276,8 +1276,6 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                 
                 // Si los hashes coinciden, es un duplicado
                 if(strcmp(hash_actual, hash_previo) == 0){
-                    log_warning(log_storage, "DEDUPLICACION: Bloque logico %d duplica al bloque logico %d (fisicos %s y %s, hash: %s)", 
-                                bloque_logico, j, numero_bloque_fisico, numero_bloque_previo, hash_actual);
                     
                     // Eliminar el archivo logico actual
                     char nombre_bloque_logico[15];
@@ -1409,7 +1407,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 return;
             }
             char* bloque_fisico_numero = bloques_fisicos_asignados[numero_bloque_logico];
-            
+            int bloque_fisico = atoi(bloque_fisico_numero);
             // Construir la ruta completa del bloque físico
             char* bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
             char* numero_formateado = string_repeat('0', 4 - strlen(bloque_fisico_numero));
@@ -1459,6 +1457,39 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     fflush(archivo_nuevo_bloque_fisico);
                     fclose(archivo_nuevo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
+                    //AGREGAR NUEVO VALOR HASH A LA CONFIG
+                    // --- Lectura del contenido ---
+                    char* contenido_new = malloc(BLOCK_SIZE + 1);
+                    memset(contenido_new, 0, BLOCK_SIZE + 1);
+                    fread(contenido_new, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
+                    fclose(archivo_nuevo_bloque_fisico);
+
+
+                    // --- Hash ---
+                    char* hash = crypto_md5(contenido_new, BLOCK_SIZE);
+                    log_info(log_storage, "HASH : %s", hash);
+
+                    // --- Guardar o actualizar el hash ---
+                    char* key_new_bloque_fisico = malloc(20);
+                    strcpy(key_new_bloque_fisico, "block");        
+                    if(nuevo_bloque_fisico_index<1000){
+                        if(nuevo_bloque_fisico_index<100){
+                            if(nuevo_bloque_fisico_index<10){
+                                strcat(key_new_bloque_fisico, "0");
+                            }
+                            strcat(key_new_bloque_fisico, "0");
+                        }
+                        strcat(key_new_bloque_fisico, "0");
+                    }
+                    char* index_str = string_itoa(nuevo_bloque_fisico_index);
+                    strcat(key_new_bloque_fisico, index_str);
+                    free(index_str);
+                    t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+                    config_set_value(hash_config, key_new_bloque_fisico, hash);
+                    config_save(hash_config);
+                    config_destroy(hash_config);
+                    free(key_new_bloque_fisico);
+                    free(contenido_new);
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
             }else{//escribo directo en el bloque asignado
@@ -1472,6 +1503,39 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     fflush(archivo_bloque_fisico);
                     fclose(archivo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
+                    //CAMBIAR VALOR HASH EN LA CONFIG
+                    // --- Lectura del contenido ---
+                    char* contenido = malloc(BLOCK_SIZE + 1);
+                    memset(contenido, 0, BLOCK_SIZE + 1);
+                    fread(contenido, sizeof(char), BLOCK_SIZE, archivo_bloque_fisico);
+                    fclose(archivo_bloque_fisico);
+
+
+                    // --- Hash ---
+                    char* hash = crypto_md5(contenido, BLOCK_SIZE);
+                    log_info(log_storage, "HASH : %s", hash);
+
+                    // --- Guardar o actualizar el hash ---
+                    char* key_bloque_fisico = malloc(20);
+                    strcpy(key_bloque_fisico, "block");
+                    if(bloque_fisico<1000){
+                        if(bloque_fisico<100){
+                            if(bloque_fisico<10){
+                                strcat(key_bloque_fisico, "0");
+                            }
+                            strcat(key_bloque_fisico, "0");
+                        }
+                        strcat(key_bloque_fisico, "0");
+                    }
+                    char* index_str_2 = string_itoa(bloque_fisico);
+                    strcat(key_bloque_fisico, index_str_2);
+                    free(index_str_2);
+                    t_config* hash_config = config_create(path_blocks_hash_index_config_file);
+                    config_set_value(hash_config, key_bloque_fisico, hash);
+                    config_save(hash_config);
+                    config_destroy(hash_config);
+                    free(contenido);
+                    free(key_bloque_fisico);
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
             }

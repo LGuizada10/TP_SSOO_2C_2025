@@ -63,7 +63,7 @@ void iniciar_config_query_control(char* ruta_config){
     }
     IP_MASTER = config_get_string_value(config_qc, "IP_MASTER");
     PUERTO_MASTER = config_get_string_value(config_qc, "PUERTO_MASTER");
-    // LOG_LEVEL = config_get_int_value(config_qc, "LOG_LEVEL");
+    LOG_LEVEL = config_get_int_value(config_qc, "LOG_LEVEL");
 }
 
 void inicializar_query_control(char* config){
