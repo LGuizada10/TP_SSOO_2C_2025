@@ -5,6 +5,7 @@
  *──────────────────────────────────────────*/
 void planificador_corto_plazo(void);
 void asignar_query_a_worker(t_query* q, t_worker* w);
+t_query* elegir_query_por_prioridad(t_queue* q);
 t_worker* pop_worker_libre(void);
 void manejar_conexiones_entrantes(void);
 void comunicacion_con_query_control(int* socket_qc);
@@ -21,45 +22,35 @@ bool finalizar_master = false;
    Planificador 
    ──────────────────────────────── */
    static void planificador_corto_plazo(void){
-    while(!finalizar_master){
+    while (!finalizar_master) {
         sem_wait(&sem_query_ready);
         sem_wait(&sem_worker_disponible);
 
         pthread_mutex_lock(&mutex_cola_ready);
         t_query* q = NULL;
 
-        if(strcmp(ALGORITMO_PLANIFICACION,"FIFO")==0){
-            q = queue_pop(cola_ready);
-        } else if(strcmp(ALGORITMO_PLANIFICACION,"PRIORIDADES")==0){
-            // búsqueda de menor número de prioridad
-            if(!queue_is_empty(cola_ready)){
-                int min_index = 0;
-                int min_priority = ((t_query*)queue_peek(cola_ready))->prioridad;
-                for(int i=0;i<queue_size(cola_ready);i++){
-                    t_query* aux = list_get(cola_ready->elements,i);
-                    if(aux->prioridad < min_priority){
-                        min_priority = aux->prioridad;
-                        min_index = i;
-                    }
-                }
-                q = list_remove(cola_ready->elements,min_index);
-            }
+        if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0) {
+            q = elegir_query_por_prioridad(cola_ready);
+        } else {
+            q = queue_pop(cola_ready); // FIFO
         }
+
         pthread_mutex_unlock(&mutex_cola_ready);
 
-        t_worker* w = pop_worker_libre();
-        if(!q || !w){
-            if(w){
-                pthread_mutex_lock(&mutex_workers_libres);
-                queue_push(cola_workers_libres, w);
-                pthread_mutex_unlock(&mutex_workers_libres);
-                sem_post(&sem_worker_disponible);
-            }
-            continue;
-        }
+        if (q == NULL) continue; // nada para planificar (raro, pero por las dudas)
 
-        asignar_query_a_worker(q,w);
-        log_info(log_master,"Se va a ejecutar una query! ID: %d",q->id);
+        pthread_mutex_lock(&mutex_workers_libres);
+        t_worker* w = pop_worker_libre();
+        pthread_mutex_unlock(&mutex_workers_libres);
+
+        if (w != NULL) {
+            asignar_query_a_worker(q, w);
+        } else {
+            // por si en algún caso raro no había worker libre igual
+            pthread_mutex_lock(&mutex_cola_ready);
+            queue_push(cola_ready, q);
+            pthread_mutex_unlock(&mutex_cola_ready);
+        }
     }
 }
 
@@ -86,10 +77,49 @@ bool finalizar_master = false;
     eliminar_paquete(paquete);
 }
 
+t_query* elegir_query_por_prioridad(t_queue* ready) {
+    if (queue_is_empty(ready)) return NULL;
+
+    int cant = queue_size(ready);
+    t_queue* aux = queue_create();
+
+    t_query* mejor = NULL;
+    int mejor_prio = INT_MAX;
+
+    // Recorro toda la cola READY
+    for (int i = 0; i < cant; i++) {
+        t_query* q = queue_pop(ready);
+
+        if (q->estado != READY) {
+            // Por las dudas, si hubiera algo raro, lo mantengo igual
+            queue_push(aux, q);
+            continue;
+        }
+
+        if (q->prioridad < mejor_prio) {
+            // Guardo la mejor encontrada
+            if (mejor != NULL)
+                queue_push(aux, mejor);
+            mejor = q;
+            mejor_prio = q->prioridad;
+        } else {
+            queue_push(aux, q);
+        }
+    }
+
+    // Devuelvo todo menos la mejor a ready
+    while (!queue_is_empty(aux)) {
+        queue_push(ready, queue_pop(aux));
+    }
+    queue_destroy(aux);
+
+    return mejor;  // puede ser NULL si no había READY válidas
+}
+
 /* ────────────────────────────────
    FUNCIONES DE ESTRUCTURAS
    ──────────────────────────────── */
-    t_worker* crear_estructura_worker(int id_worker,int socket_worker){
+t_worker* crear_estructura_worker(int id_worker, int socket_worker) {
     t_worker* w = malloc(sizeof(t_worker));
     w->id = id_worker;
     w->socket_worker = socket_worker;
@@ -129,12 +159,79 @@ bool finalizar_master = false;
     return q;
 }
 
-void push_ready(t_query* q){
+void push_ready(t_query* q) {
     q->estado = READY;
+
     pthread_mutex_lock(&mutex_cola_ready);
-    queue_push(cola_ready,q);
+    queue_push(cola_ready, q);
     pthread_mutex_unlock(&mutex_cola_ready);
+
+    /* ── DESALOJO POR PRIORIDAD ─────────────────────
+     * Si el algoritmo es PRIORIDADES:
+     *   - Busco la query de peor prioridad que esté en EXEC.
+     *   - Si la NUEVA query (q) tiene prioridad mejor (número menor),
+     *     le pido al Worker correspondiente que la desaloje.
+     */
+    if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0) {
+        pthread_mutex_lock(&mutex_cola_exec);
+
+        int      cant_exec = queue_size(cola_exec);
+        t_query* peor      = NULL;
+        int      peor_prio = -1;
+
+        t_queue* tmp = queue_create();
+
+        for (int i = 0; i < cant_exec; i++) {
+            t_query* e = queue_pop(cola_exec);
+
+            // Solo me interesan las que realmente estén ejecutándose
+            if (e->estado == EXEC && e->prioridad > peor_prio) {
+                peor_prio = e->prioridad;
+                peor      = e;
+            }
+
+            queue_push(tmp, e);
+        }
+
+        // Restauro cola_exec
+        while (!queue_is_empty(tmp))
+            queue_push(cola_exec, queue_pop(tmp));
+        queue_destroy(tmp);
+
+        if (peor != NULL && q->prioridad < peor_prio) {
+            log_info(log_master,
+                     "## DESALOJO: Query %d (prio %d) desaloja a Query %d (prio %d)",
+                     q->id, q->prioridad, peor->id, peor->prioridad);
+
+            // Busco worker que tenga la Query 'peor'
+            pthread_mutex_lock(&mutex_lista_workers);
+            t_worker* w_des = NULL;
+            for (int i = 0; i < list_size(lista_workers); i++) {
+                t_worker* w = list_get(lista_workers, i);
+                if (!w->libre && w->id_query == peor->id) {
+                    w_des = w;
+                    break;
+                }
+            }
+            pthread_mutex_unlock(&mutex_lista_workers);
+
+            if (w_des != NULL) {
+                // Envío orden de desalojo al Worker
+                t_buffer* b = crear_buffer();
+                cargar_int_al_buff(b, peor->id);  // ID de la Query a desalojar
+                t_paquete* p =
+                    crear_super_paquete(WORKER_DESALOJAR_QUERY, b);
+                enviar_paquete(p, w_des->socket_worker);
+                eliminar_paquete(p);
+            }
+        }
+
+        pthread_mutex_unlock(&mutex_cola_exec);
+    }
+
+    // Despierto al planificador y refresco el hilo de aging
     sem_post(&sem_query_ready);
+    pthread_cond_signal(&cond_aging);
 }
 
 static t_worker* pop_worker_libre(void){
@@ -147,40 +244,55 @@ static t_worker* pop_worker_libre(void){
 /*──────────────────────────────────────────
  *          AGING
  *──────────────────────────────────────────*/
-static void aging_ready(void){
-    pthread_mutex_lock(&mutex_aging);
-    
-    while(!finalizar_master && TIEMPO_AGING > 0){
-        // Calcular timeout absoluto
-        struct timespec timeout;
-        clock_gettime(CLOCK_REALTIME, &timeout);
-        
-        // Agregar TIEMPO_AGING en milisegundos
-        long nanosec = timeout.tv_nsec + (TIEMPO_AGING * 1000000L);
-        timeout.tv_sec += nanosec / 1000000000L;
-        timeout.tv_nsec = nanosec % 1000000000L;
-        
-        // Esperar con timeout (no espera activa)
-        int ret = pthread_cond_timedwait(&cond_aging, &mutex_aging, &timeout);
-        
-        // Si se desperto por timeout (ETIMEDOUT), aplicar aging
-        if(ret == ETIMEDOUT){
-            pthread_mutex_lock(&mutex_cola_ready);
-            for(int i = 0; i < queue_size(cola_ready); i++){
-                t_query* q = list_get(cola_ready->elements, i);
-                if(q->prioridad > 0){
-                    int anterior = q->prioridad;
-                    q->prioridad--;
-                    log_info(log_master, "## %d Cambio de prioridad: %d - %d", q->id, anterior, q->prioridad);
-                }
+static void aging_ready(void) {
+
+    struct timespec ts;
+
+    while (!finalizar_master) {
+
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec  += (TIEMPO_AGING / 1000);
+        ts.tv_nsec += (TIEMPO_AGING % 1000) * 1000000;
+
+        pthread_mutex_lock(&mutex_aging);
+
+        // Espera con timeout
+        int rc = pthread_cond_timedwait(&cond_aging, &mutex_aging, &ts);
+
+        pthread_mutex_unlock(&mutex_aging);
+
+        if (finalizar_master) break;
+        if (rc == 0) continue;   // despertó por señal externa
+
+        // Timeout → hacer aging
+        pthread_mutex_lock(&mutex_cola_ready);
+
+        int n = queue_size(cola_ready);
+        t_queue* aux = queue_create();
+
+        for (int i = 0; i < n; i++) {
+            t_query* q = queue_pop(cola_ready);
+
+            if (q->estado == READY && q->prioridad > 0) {
+                q->prioridad--;
+                log_info(log_master,
+                         "AGING: Query %d reduce prioridad a %d",
+                         q->id, q->prioridad);
             }
-            pthread_mutex_unlock(&mutex_cola_ready);
+
+            queue_push(aux, q);
         }
-        // Si se desperto por signal (ret == 0), verificar finalizar_master
+
+        while (!queue_is_empty(aux))
+            queue_push(cola_ready, queue_pop(aux));
+
+        queue_destroy(aux);
+
+        pthread_mutex_unlock(&mutex_cola_ready);
     }
-    
-    pthread_mutex_unlock(&mutex_aging);
+
 }
+
 
 /* ────────────────────────────────
    Globals auxiliares para búsquedas
@@ -239,7 +351,24 @@ static void aging_ready(void){
             log_info(log_master,
                      "## Se desconecta el Worker %d - Se finaliza la Query %d - Cantidad total de Workers: %d",
                      w->id, w->id_query, list_size(lista_workers));
-            w->libre = false;
+
+            // Si tenía una Query ejecutando, la marcamos EXIT y
+            // notificamos al Query Control con error genérico.
+            if (w->id_query >= 0) {
+                t_query* q = buscar_query_por_id(lista_querys, w->id_query);
+                if (q) {
+                    q->estado = EXIT;
+
+                    t_buffer* bfin = crear_buffer();
+                    cargar_string_al_buff(bfin, "Error: Worker desconectado");
+                    t_paquete* p = crear_super_paquete(QC_MSG_FIN, bfin);
+                    enviar_paquete(p, q->socket_qc);
+                    eliminar_paquete(p);
+                }
+            }
+
+            w->libre    = false;
+            w->id_query = -1;
             break;
         }
     }
@@ -268,6 +397,7 @@ static void aging_ready(void){
         }
         log_warning(log_master,"Operacion QC desconocida: %d",cod);
     }
+    free(socket_qc);
 }
 
 static void comunicacion_con_worker(int* socket_w){
@@ -345,6 +475,37 @@ static void comunicacion_con_worker(int* socket_w){
             }
         } break;
 
+        case WORKER_DESALOJAR_QUERY: {
+            t_buffer* b = recibir_buffer(sock_w);
+            int qid = extraer_int_buffer(b);
+            int pc = extraer_int_buffer(b);
+            free(b);
+        
+            t_query* q = buscar_query_por_id(lista_querys, qid);
+        
+            if (q) {
+                q->pc = pc;
+                q->estado = READY;
+        
+                log_info(log_master,
+                         "## WORKER %d devolvió desalojo de Query %d con PC=%d",
+                         w->id, qid, pc);
+        
+                // El worker queda libre
+                w->id_query = -1;
+                w->libre = true;
+        
+                pthread_mutex_lock(&mutex_workers_libres);
+                queue_push(cola_workers_libres, w);
+                pthread_mutex_unlock(&mutex_workers_libres);
+        
+                sem_post(&sem_worker_disponible);
+        
+                // Volver a READY
+                push_ready(q);
+            }
+        } break;
+        
         default:
             log_warning(log_master, "Operacion desconocida de Worker: %d", cod_op_w);
             key = false;
@@ -471,12 +632,15 @@ int main(int argc,char* argv[]){
     inicializar_master(argv[1]);
     log_info(log_master,"Iniciando Master");
     fd_master = iniciar_servidor(PUERTO_ESCUCHA,log_master,"SERVIDOR MASTER");
-    pthread_t th_conex, th_plan, th_aging;
+    pthread_t th_conex, th_plan;
     pthread_create(&th_conex,NULL,(void*)manejar_conexiones_entrantes,NULL);
     pthread_detach(th_conex);
     pthread_create(&th_plan,NULL,(void*)planificador_corto_plazo,NULL);
-    pthread_create(&th_aging,NULL,(void*)aging_ready,NULL);
+    if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0 && TIEMPO_AGING > 0) {
+        pthread_t hilo_aging;
+        pthread_create(&hilo_aging, NULL, (void*)aging_ready, NULL);
+        pthread_detach(hilo_aging);
+    }
     pthread_join(th_plan,NULL);
-    pthread_join(th_aging,NULL);
     return 0;
 }
