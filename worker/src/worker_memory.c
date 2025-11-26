@@ -51,15 +51,32 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
                     log_info(log_worker, "Query %d: Se libera el Marco: %d perteneciente al - File: %s - Tag: %s", 
                              current_query_id, victima->frame_number, victima->file_tag.file_name, victima->file_tag.tag);
                     
-                    // Reutilizar el marco de la victima
-                    page->frame_number = victima->frame_number;
+                    // Guardar el frame_number de la victima antes de liberarla
+                    int frame_reusado = victima->frame_number;
+                    
+                    // Remover victima de las listas ANTES de liberar
+                    bool removed_from_table = list_remove_element(page_table->pages, victima);
+                    bool removed_from_physical = list_remove_element(internal_memory->physical_pages, victima);
+                    
+                    // Liberar el marco en la frame_table ANTES de liberar la victima
+                    liberar_marco(frame_reusado);
                     
                     // LIBERAR MEMORIA DE LA VICTIMA para evitar memory leak
                     free(victima->file_tag.file_name);
                     free(victima->file_tag.tag);
                     free(victima->content);
-                    victima->content = NULL;
-                    victima->present = false;
+                    free(victima);
+                    
+                    // Ahora asignar el marco reutilizado a la nueva página
+                    page->frame_number = frame_reusado;
+                    
+                    // Marcar el marco como ocupado nuevamente
+                    internal_memory->frame_table[frame_reusado] = true;
+                    
+                    // NO incrementamos used_pages porque estamos reemplazando (1 sale, 1 entra)
+                    
+                    log_info(log_worker, "Query %d: Victima removida (tabla: %d, fisica: %d), marco %d reutilizado", 
+                             current_query_id, removed_from_table, removed_from_physical, frame_reusado);
                 } else {
                     // Asignar nuevo marco
                     page->frame_number = asignar_marco_libre();
