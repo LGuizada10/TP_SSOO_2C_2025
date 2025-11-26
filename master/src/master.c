@@ -39,9 +39,7 @@ bool finalizar_master = false;
 
         if (q == NULL) continue; // nada para planificar (raro, pero por las dudas)
 
-        pthread_mutex_lock(&mutex_workers_libres);
         t_worker* w = pop_worker_libre();
-        pthread_mutex_unlock(&mutex_workers_libres);
 
         if (w != NULL) {
             asignar_query_a_worker(q, w);
