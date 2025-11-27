@@ -108,9 +108,10 @@ void conectarse_a_storage(int id_worker){
             t_buffer* buffer_hand_storage_worker = recibir_buffer(fd_storage);
             // El storage envía el worker_id de vuelta pero como string (bug del storage)
             // Lo ignoramos y simplemente confirmamos la conexión
+            BLOCK_SIZE = extraer_int_buffer(buffer_hand_storage_worker);
             free(buffer_hand_storage_worker);
             // BLOCK_SIZE se obtendrá del superblock.config o se asume un valor por defecto
-            BLOCK_SIZE = 4096; // Valor por defecto típico (debe coincidir con el del storage)
+             // Valor por defecto típico (debe coincidir con el del storage)
             log_info(log_worker,"Handshake con STORAGE completado, BLOCK_SIZE: %d", BLOCK_SIZE);
             key=false;
             break;

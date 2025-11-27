@@ -6,7 +6,7 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/bin/${workspaceFolderBasename}",
-      "args": ["${workspaceFolder}/query_ctrl.config", "query_consigna.config", "1"],
+      "args": ["${workspaceFolder}/query_ctrl.config", "LECTURA_FUERA_DEL_LIMITE", "1"],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
       "environment": [],

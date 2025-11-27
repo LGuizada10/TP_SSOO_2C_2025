@@ -6,7 +6,7 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/bin/${workspaceFolderBasename}",
-      "args": ["${workspaceFolder}/storage.config"],
+      "args": ["${workspaceFolder}/storage_mem_err_store.config"],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
       "environment": [],

@@ -57,7 +57,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
 
             // ENVIAR RESPUESTA AL WORKER
             t_buffer* buffer_enviar_ejemplo_al_worker = crear_buffer();
-            cargar_string_al_buff(buffer_enviar_ejemplo_al_worker, "OK");
+            cargar_int_al_buff(buffer_enviar_ejemplo_al_worker, BLOCK_SIZE);
             t_paquete* paquete_para_enviar_al_worker = crear_super_paquete(HANDSHAKE_STORAGE_WORKER, buffer_enviar_ejemplo_al_worker);
             enviar_paquete(paquete_para_enviar_al_worker, *socket_del_worker);
             eliminar_paquete(paquete_para_enviar_al_worker);
@@ -67,15 +67,14 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             int query_Id = extraer_int_buffer(buffer_creacion_file);
             char* nombre_file = extraer_string_buffer(buffer_creacion_file);
             char* creacion_tag = extraer_string_buffer(buffer_creacion_file);
-
             usleep(RETARDO_OPERACION * 1000);
             if( funcion_para_create_file (nombre_file, creacion_tag)){
+                log_info(log_storage,"##<%d> - File Creado <%s>:<%s>", query_Id,nombre_file,creacion_tag);
                 enviar_respuesta_a_worker("OK", socket_del_worker, CREACION_FILE);
             }else{
-                enviar_respuesta_a_worker("File / Tag inexistente",socket_del_worker,CREACION_FILE);
+                log_info(log_storage, "File:Tag preexistente");
+                enviar_respuesta_a_worker("File:Tag preexistente",socket_del_worker,CREACION_FILE);
             }
-            
-            log_info(log_storage,"##<%d> - File Creado <%s>:<%s>", query_Id,nombre_file,creacion_tag);
             free(nombre_file);
             free(creacion_tag);         
             break;
@@ -89,7 +88,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             if( truncate_file(file_name,tag,size_new,query_identificador)){
                 enviar_respuesta_a_worker("OK", socket_del_worker, TRUNCADO_ARCHIVO);
             }else{
-                enviar_respuesta_a_worker("File / Tag inexistente",socket_del_worker,TRUNCADO_ARCHIVO);
+                enviar_respuesta_a_worker("File:Tag inexistente",socket_del_worker,TRUNCADO_ARCHIVO);
             }
             log_info(log_storage, "##<%d> - File Truncado <%s>:<%s> - Tamanio: <%d>", query_identificador,file_name,tag,size_new);
             free(file_name);
@@ -104,12 +103,12 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             char* dest_tag = extraer_string_buffer(buff_tag);
             usleep(RETARDO_OPERACION * 1000);
             if(duplicar_tag(src_file,src_tag,dest_file,dest_tag,query_tag_file_ID)){
+                log_info(log_storage, "##<%d> - Tag creado <%s>:<%s>", query_tag_file_ID,dest_file,dest_tag);
                 enviar_respuesta_a_worker("OK",socket_del_worker,TAG_FILE);
             }else{
-                enviar_respuesta_a_worker("NO",socket_del_worker,TAG_FILE);
+                log_info(log_storage, "File:Tag preexistente");
+                enviar_respuesta_a_worker("File:Tag preexistente",socket_del_worker,TAG_FILE);
             }
-            log_info(log_storage, "##<%d> - Tag creado <%s>:<%s>", query_tag_file_ID,dest_file,dest_tag);
-
             free(src_file);
             free(src_tag);
             free(dest_file);
@@ -211,8 +210,14 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     for (int i = 0; bloques_asignados_lectura[i] != NULL; i++) {
         list_add(lista_bloques_lectura, strdup(bloques_asignados_lectura[i])); // strdup para copiar el string a la lista
     }
+    log_info(log_storage, "nro de bloque logico a leer: %d, cant bloques logicos en file:tag: %d", numero_bloque_logico_lectura, list_size(lista_bloques_lectura));
     if(numero_bloque_logico_lectura >= list_size(lista_bloques_lectura)){
-        enviar_respuesta_a_worker("Bloque logico no asignado", socket_del_worker, LECTURA_BLOQUE);
+        log_info(log_storage, "lectura fuera de limite");
+        enviar_respuesta_a_worker("Bloque logico no asignado / Lectura fuera de limite", socket_del_worker, LECTURA_BLOQUE);
+        free(ruta_lectura);
+        free(ruta_meta_lectura);
+        free(bloques_asignados_lectura);
+        list_destroy_and_destroy_elements(lista_bloques_lectura, free);
         return;
     }
     char* ruta_bloque_logico_especifico_lectura = string_duplicate(ruta_lectura);
@@ -707,12 +712,17 @@ void crear_bloque_inicial() {
     free(contenido);
 }
 bool funcion_para_create_file(char* nombre_file, char* tag) {
-
     pthread_mutex_lock(&mutex_global_files_metadata);
-
     // --- Construir rutas ---
     char* ruta_file = construir_ruta(path_files_dir, nombre_file);
     char* ruta_tag = construir_ruta(ruta_file, tag);
+    struct stat st_create_tag;
+    if(stat(ruta_tag, &st_create_tag) >=0){
+        free(ruta_file);
+        free(ruta_tag);
+        pthread_mutex_unlock(&mutex_global_files_metadata);
+        return false;
+    }
     char* ruta_logical_blocks = construir_ruta(ruta_tag, "logical_blocks");
     char* ruta_metadata = construir_ruta(ruta_tag, "metadata.config");
     // Verificar si el directorio file existe, si existe, retornara un false. 
@@ -883,24 +893,15 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
 
     char* path_archivo_destino = construir_ruta(path_files_dir, nombre_archivo_destino);
     char* path_tag_destino = construir_ruta(path_archivo_destino, tag_destino);
-
-    // Verificar existencia del archivo (directorio) destino
-    struct stat st;
-    if (stat(path_archivo_destino, &st) != 0) {
-
-
-        return false;
-    }
-
+    struct stat st_dup_tag;
     // Verificar si el tag destino ya existe dentro del archivo destino
-    if (stat(path_tag_destino, &st) == 0) {
-
+    if (stat(path_tag_destino, &st_dup_tag) >= 0) {
+        log_info(log_storage, "ya existe este file tag");
         free(path_archivo_origen);
         free(path_tag_origen);
         free(path_archivo_destino);
         free(path_tag_destino);
         return false;
-
     }
 
     // Crear el nuevo tag dentro del archivo destino
@@ -946,7 +947,6 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
     for (int i = 0; bloques[i] != NULL; i++) {
         list_add(lista_bloques, strdup(bloques[i])); // strdup para copiar el string a la lista
     }
-// --------------------------------------
 
     char* num_bloque = string_new();
     for (int i = 0; i < list_size(lista_bloques); i++) {
