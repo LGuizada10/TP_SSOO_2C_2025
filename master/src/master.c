@@ -10,6 +10,7 @@ t_worker* pop_worker_libre(void);
 void manejar_conexiones_entrantes(void);
 void comunicacion_con_query_control(int* socket_qc);
 void comunicacion_con_worker(int* socket_w);
+void sacar_de_cola_exec(t_query* q);
 
 /*──────────────────────────────────────────
  *          VARIABLES GLOBALES
@@ -234,7 +235,9 @@ void push_ready(t_query* q) {
 
 static t_worker* pop_worker_libre(void){
     pthread_mutex_lock(&mutex_workers_libres);
-    t_worker* w = queue_pop(cola_workers_libres);
+    t_worker* w = queue_is_empty(cola_workers_libres)
+                    ? NULL
+                    : queue_pop(cola_workers_libres);
     pthread_mutex_unlock(&mutex_workers_libres);
     return w;
 }
@@ -335,7 +338,121 @@ static void aging_ready(void) {
     return list_find(queries, match_qc_by_id);
    }
     
+   t_worker* buscar_worker_por_query_id(int id_q) {
+    bool match_worker_by_qid(void* element) {
+        t_worker* w = (t_worker*) element;
+        return w->id_query == id_q;
+    }
+    return list_find(lista_workers, match_worker_by_qid);
+}
 
+/*──────────────────────────────────────────
+ *   MANEJO EJEC → sacar query de cola_exec
+ *──────────────────────────────────────────*/
+void sacar_de_cola_exec(t_query* q) {
+    pthread_mutex_lock(&mutex_cola_exec);
+
+    int      n   = queue_size(cola_exec);
+    t_queue* aux = queue_create();
+
+    for (int i = 0; i < n; i++) {
+        t_query* tmp = queue_pop(cola_exec);
+        if (tmp->id != q->id)
+            queue_push(aux, tmp);
+    }
+
+    while (!queue_is_empty(aux)) {
+        queue_push(cola_exec, queue_pop(aux));
+    }
+    queue_destroy(aux);
+
+    pthread_mutex_unlock(&mutex_cola_exec);
+}
+
+/*──────────────────────────────────────────
+ *     OBTENER PEOR QUERY EN EXEC (PRIO MAX)
+ *──────────────────────────────────────────*/
+static t_query* obtener_peor_query_en_exec(void) {
+    pthread_mutex_lock(&mutex_cola_exec);
+
+    if (queue_is_empty(cola_exec)) {
+        pthread_mutex_unlock(&mutex_cola_exec);
+        return NULL;
+    }
+
+    int      n   = queue_size(cola_exec);
+    t_queue* aux = queue_create();
+
+    t_query* peor       = NULL;
+    int      peor_prio  = INT_MIN;
+
+    for (int i = 0; i < n; i++) {
+        t_query* q = queue_pop(cola_exec);
+
+        // Solo consideramos EXEC
+        if (q->estado == EXEC && q->prioridad > peor_prio) {
+            peor      = q;
+            peor_prio = q->prioridad;
+        }
+
+        queue_push(aux, q);
+    }
+
+    while (!queue_is_empty(aux)) {
+        queue_push(cola_exec, queue_pop(aux));
+    }
+    queue_destroy(aux);
+
+    pthread_mutex_unlock(&mutex_cola_exec);
+
+    return peor;
+}
+
+/*──────────────────────────────────────────
+ *       DESALOJO POR PRIORIDADES
+ *──────────────────────────────────────────*/
+static void evaluar_desalojo_si_corresponde(t_query* q_nueva) {
+    if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") != 0)
+        return;
+
+    // Si hay worker libre, no hace falta desalojar a nadie
+    pthread_mutex_lock(&mutex_workers_libres);
+    bool hay_worker_libre = !queue_is_empty(cola_workers_libres);
+    pthread_mutex_unlock(&mutex_workers_libres);
+    if (hay_worker_libre)
+        return;
+
+    // Busco la peor query en EXEC (mayor número de prioridad)
+    t_query* peor = obtener_peor_query_en_exec();
+    if (!peor)
+        return;
+
+    if (q_nueva->prioridad >= peor->prioridad) {
+        // La nueva no es mejor que la peor en EXEC → no se desaloja
+        return;
+    }
+
+    // Hay que desalojar "peor"
+    t_worker* w = buscar_worker_por_query_id(peor->id);
+    if (!w)
+        return;
+
+    log_info(log_master,
+             "## PRIORIDADES: Se debe desalojar la Query %d (prio %d) "
+             "porque llegó la Query %d (prio %d)",
+             peor->id, peor->prioridad, q_nueva->id, q_nueva->prioridad);
+
+    t_buffer* b = crear_buffer();
+    cargar_int_al_buff(b, peor->id); // Worker sabe qué Query desalojar
+
+    t_paquete* p = crear_super_paquete(WORKER_DESALOJAR_QUERY, b);
+    enviar_paquete(p, w->socket_worker);
+    eliminar_paquete(p);
+
+    log_info(log_master,
+             "## Se solicita desalojo de la Query %d al Worker %d",
+             peor->id, w->id);
+}
 
 /* ────────────────────────────────
    Comunicación con QC / Worker
@@ -346,22 +463,27 @@ static void aging_ready(void) {
     for (int i = 0; i < list_size(lista_workers); i++) {
         t_worker* w = list_get(lista_workers, i);
         if (w->socket_worker == socket_worker) {
+            int qid = w->id_query;
             log_info(log_master,
                      "## Se desconecta el Worker %d - Se finaliza la Query %d - Cantidad total de Workers: %d",
-                     w->id, w->id_query, list_size(lista_workers));
+                     w->id, qid, list_size(lista_workers));
 
             // Si tenía una Query ejecutando, la marcamos EXIT y
             // notificamos al Query Control con error genérico.
-            if (w->id_query >= 0) {
-                t_query* q = buscar_query_por_id(lista_querys, w->id_query);
+            if (qid != -1) {
+                t_query* q = buscar_query_por_id(lista_querys, qid);
                 if (q) {
+                    // La query termina con error
+                    sacar_de_cola_exec(q);
                     q->estado = EXIT;
 
+                    if (q->socket_qc > 0) {
                     t_buffer* bfin = crear_buffer();
                     cargar_string_al_buff(bfin, "Error: Worker desconectado");
                     t_paquete* p = crear_super_paquete(QC_MSG_FIN, bfin);
                     enviar_paquete(p, q->socket_qc);
                     eliminar_paquete(p);
+                    }
                 }
             }
 
@@ -395,7 +517,6 @@ static void aging_ready(void) {
         }
         log_warning(log_master,"Operacion QC desconocida: %d",cod);
     }
-    free(socket_qc);
 }
 
 static void comunicacion_con_worker(int* socket_w){
@@ -451,13 +572,14 @@ static void comunicacion_con_worker(int* socket_w){
             t_query* q = buscar_query_por_id(lista_querys, qid);
             if (q && w) {
                 log_info(log_master, "## Se terminó la Query %d en el Worker %d", q->id, w->id);
-
+                // Sacarla de EXEC
+                sacar_de_cola_exec(q);
+                q->estado = EXIT;
                 t_buffer* bfin = crear_buffer();
                 cargar_string_al_buff(bfin, "OK");
                 t_paquete* p = crear_super_paquete(QC_MSG_FIN, bfin);
                 enviar_paquete(p, q->socket_qc);
                 eliminar_paquete(p);
-                q->estado = EXIT;
                 
                 // LIBERAR EL WORKER para que pueda tomar otra query
                 w->libre = true;
@@ -481,17 +603,25 @@ static void comunicacion_con_worker(int* socket_w){
         
             t_query* q = buscar_query_por_id(lista_querys, qid);
         
-            if (q) {
+            if (q && w) {
                 q->pc = pc;
                 q->estado = READY;
         
                 log_info(log_master,
-                         "## WORKER %d devolvió desalojo de Query %d con PC=%d",
-                         w->id, qid, pc);
-        
-                // El worker queda libre
+                    "## Worker %d desalojó la Query %d. Nuevo PC=%d",
+                    w->id, q->id, pc);
+
+                // Sacar de EXEC
+                sacar_de_cola_exec(q);
+
+                // Actualizar contexto y volver a READY
+                q->pc     = pc;
+                q->estado = READY;
+                push_ready(q);
+
+                // Liberar worker
                 w->id_query = -1;
-                w->libre = true;
+                w->libre    = true;
         
                 pthread_mutex_lock(&mutex_workers_libres);
                 queue_push(cola_workers_libres, w);
@@ -499,8 +629,10 @@ static void comunicacion_con_worker(int* socket_w){
         
                 sem_post(&sem_worker_disponible);
         
-                // Volver a READY
-                push_ready(q);
+                log_info(log_master,
+                    "## Query %d volvió a READY (PC=%d, prioridad %d). "
+                    "Worker %d liberado.",
+                    q->id, q->pc, q->prioridad, w->id);
             }
         } break;
         
@@ -537,6 +669,8 @@ static void comunicacion_con_worker(int* socket_w){
                 log_info(log_master,"## Se conecta un Query Control para ejecutar la Query %s con prioridad %d - Id asignado: %d. Nivel multiprocesamiento %d",
                          path,prio,q->id,cant);
                 push_ready(q);
+
+                evaluar_desalojo_si_corresponde(q);
                 t_buffer* br = crear_buffer();
                 cargar_string_al_buff(br,"QUERY_RECIBIDA");
                 t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL,br);
