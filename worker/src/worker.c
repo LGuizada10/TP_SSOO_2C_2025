@@ -464,65 +464,100 @@ bool ejecutar_truncate(char* file_name, char* tag, int size) {
 void ejecutar_write(char* file_name, char* tag, int address, char* content) {
     log_info(log_worker, "WRITE %s:%s %d %s", file_name, tag, address, content);
     
-    int page_number = calcular_numero_pagina(address);
-    int offset = calcular_offset_pagina(address);
     int content_len = strlen(content);
+    int bytes_written = 0;
     
-    // Obtener pagina (cargarla si es necesario)
-    t_page* page = obtener_pagina(file_name, tag, page_number);
-    if(!page) {
-        log_error(log_worker, "No se pudo obtener la página para WRITE");
-        return;
+    // Procesar la escritura, que puede abarcar multiples paginas
+    while(bytes_written < content_len) {
+        int current_address = address + bytes_written;
+        int page_number = calcular_numero_pagina(current_address);
+        int offset = calcular_offset_pagina(current_address);
+        
+        // Calcular cuantos bytes caben en esta pagina
+        int bytes_left_in_page = BLOCK_SIZE - offset;
+        int bytes_to_write = (content_len - bytes_written < bytes_left_in_page) 
+                             ? (content_len - bytes_written) 
+                             : bytes_left_in_page;
+        
+        // Obtener pagina (cargarla si es necesario)
+        t_page* page = obtener_pagina(file_name, tag, page_number);
+        if(!page) {
+            log_error(log_worker, "No se pudo obtener la página %d para WRITE", page_number);
+            return;
+        }
+        
+        simular_retardo_memoria();
+        
+        // Calcular direccion fisica
+        int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
+        
+        // Escribir en la pagina
+        memcpy((char*)page->content + offset, content + bytes_written, bytes_to_write);
+        page->modified = true;
+        algoritmo_lru_actualizar(page);
+        
+        log_info(log_worker, "Query %d: Acción: ESCRIBIR - Dirección Física: %d - Valor: %.*s", 
+                 current_query_id, direccion_fisica, bytes_to_write, content + bytes_written);
+        
+        bytes_written += bytes_to_write;
     }
     
-    simular_retardo_memoria();
-    
-    // Calcular direccion fisica
-    int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
-    
-    log_info(log_worker, "Query %d: Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", 
-             current_query_id, direccion_fisica, content);
-    
-    // Escribir en la pagina
-    memcpy((char*)page->content + offset, content, content_len);
-    page->modified = true;
-    algoritmo_lru_actualizar(page);
-    
-    log_info(log_worker, "WRITE completado en página %d offset %d", page_number, offset);
+    log_info(log_worker, "WRITE completado: %d bytes escritos desde dirección %d", content_len, address);
 }
 
 void ejecutar_read(char* file_name, char* tag, int address, int size) {
     log_info(log_worker, "READ %s:%s %d %d", file_name, tag, address, size);
     
-    int page_number = calcular_numero_pagina(address);
-    int offset = calcular_offset_pagina(address);
-    
-    // Obtener pagina (cargarla si es necesario)
-    t_page* page = obtener_pagina(file_name, tag, page_number);
-    if(!page) {
-        log_error(log_worker, "No se pudo obtener la página para READ");
+    // Reservar buffer para todos los datos a leer
+    void* data = malloc(size);
+    if(!data) {
+        log_error(log_worker, "No se pudo asignar memoria para READ de %d bytes", size);
         return;
     }
     
-    simular_retardo_memoria();
+    int bytes_read = 0;
     
-    // Calcular direccion física
-    int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
-    
-    // Leer contenido de la pagina
-    void* data = malloc(size);
-    memcpy(data, (char*)page->content + offset, size);
-    
-    log_info(log_worker, "Query %d: Acción: LEER - Dirección Física: %d - Valor: %.*s", 
-             current_query_id, direccion_fisica, size, (char*)data);
-    
-    algoritmo_lru_actualizar(page);
+    // Procesar la lectura, que puede abarcar multiples paginas
+    while(bytes_read < size) {
+        int current_address = address + bytes_read;
+        int page_number = calcular_numero_pagina(current_address);
+        int offset = calcular_offset_pagina(current_address);
+        
+        // Calcular cuántos bytes quedan por leer en esta pagina
+        int bytes_left_in_page = BLOCK_SIZE - offset;
+        int bytes_to_read = (size - bytes_read < bytes_left_in_page) 
+                            ? (size - bytes_read) 
+                            : bytes_left_in_page;
+        
+        // Obtener pagina (cargarla si es necesario)
+        t_page* page = obtener_pagina(file_name, tag, page_number);
+        if(!page) {
+            log_error(log_worker, "No se pudo obtener la página %d para READ", page_number);
+            free(data);
+            return;
+        }
+        
+        simular_retardo_memoria();
+        
+        // Calcular direccion fisica
+        int direccion_fisica = calcular_direccion_fisica(page->frame_number, offset);
+        
+        // Leer contenido de la pagina
+        memcpy((char*)data + bytes_read, (char*)page->content + offset, bytes_to_read);
+        
+        log_info(log_worker, "Query %d: Acción: LEER - Dirección Física: %d - Valor: %.*s", 
+                 current_query_id, direccion_fisica, bytes_to_read, (char*)data + bytes_read);
+        
+        algoritmo_lru_actualizar(page);
+        
+        bytes_read += bytes_to_read;
+    }
     
     // Enviar resultado al master
     enviar_resultado_read_master(file_name, tag, data, size);
     
     free(data);
-    log_info(log_worker, "READ completado en página %d offset %d", page_number, offset);
+    log_info(log_worker, "READ completado: %d bytes leídos desde dirección %d", size, address);
 }
 
 bool ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
