@@ -1417,8 +1417,12 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             free(numero_formateado);
             
             char* bloque_fisico_asignado = bloque_fisico_path;
+
+            log_info(log_storage, "ruta del BLOQUE FISICO : %s", bloque_fisico_asignado);
             struct stat st_2;
-            if(stat(bloque_fisico_asignado, &st_2) >=2){//el bloque fisico esta linkeado a si mismo y a un bloque logico mas, entonces debo buscar un bloque fisico libre en el bitmap
+            stat(bloque_fisico_asignado, &st_2);
+            log_info(log_storage,"CANTIDAD DE LINK DEL BLOQUE FISICO: %lu",st_2.st_nlink);
+            if( st_2.st_nlink > 1){//el bloque fisico esta linkeado a si mismo y a un bloque logico mas, entonces debo buscar un bloque fisico libre en el bitmap
                 int nuevo_bloque_fisico_index = buscar_primer_bit_libre(global_bitmap);
                 if(nuevo_bloque_fisico_index == -1){
                     log_error(log_storage, "No hay bloques físicos libres disponibles en el bitmap");
@@ -1428,11 +1432,9 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 bitarray_set_bit(global_bitmap, nuevo_bloque_fisico_index);
                 log_info(log_storage, "##<%d> - Bloque Físico Reservado - Número de Bloque: <%d>", query_id_escritura, nuevo_bloque_fisico_index);
                 //deslinkear el bloque logico del bloque fisico 0
-                if (unlink(bloque_fisico_asignado) == 0) {
-                    log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <0>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
-                } else {
-                    log_error(log_storage, "Error al desvincular bloque físico");
-                }
+                unlink(ruta_bloque_logico_especifico);
+                log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <0>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
+
                 
                 char* nuevo_bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
                 char* nuevo_bloque_fisico_formateado = string_repeat('0', 4 - strlen(string_itoa(nuevo_bloque_fisico_index)));
@@ -1446,6 +1448,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 } else {
                     log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
                 }
+                log_info(log_storage, "ruta del nuevo bloque fisico path: %s", nuevo_bloque_fisico_path);
                 FILE* archivo_nuevo_bloque_fisico = fopen(nuevo_bloque_fisico_path, "r+");
                 if (archivo_nuevo_bloque_fisico == NULL) {
                     log_error(log_storage, "No se pudo abrir el bloque físico %s para escritura", bloque_fisico_asignado);
