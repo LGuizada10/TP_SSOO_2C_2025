@@ -114,6 +114,7 @@ void algoritmo_lru_actualizar(t_page* page);
 t_page* algoritmo_lru_seleccionar_victima(void);
 t_page* algoritmo_clock_seleccionar_victima(void);
 void simular_retardo_memoria(void);
+void flush_todas_las_paginas_modificadas(void);
 
 bool enviar_create_storage(char* file_name, char* tag);
 bool enviar_truncate_storage(char* file_name, char* tag, int size);

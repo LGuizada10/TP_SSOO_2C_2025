@@ -25,6 +25,10 @@ t_internal_memory* internal_memory;
 int current_query_id;
 int current_query_pc = 0; // PC actual de la query en ejecución
 
+// Variables para desalojo
+volatile bool desalojo_solicitado = false;
+pthread_mutex_t mutex_desalojo = PTHREAD_MUTEX_INITIALIZER;
+
 // Mutex para evitar ejecución concurrente de queries en el mismo Worker
 pthread_mutex_t mutex_query_execution = PTHREAD_MUTEX_INITIALIZER;
 
@@ -187,19 +191,14 @@ void manejar_comunicacion_master(){
             
             log_info(log_worker, "## Query %d: Recibida solicitud de desalojo desde Master", query_id_desalojo);
             
-            // Responder con el PC actual
-            t_buffer* b_respuesta = crear_buffer();
-            cargar_int_al_buff(b_respuesta, query_id_desalojo);
-            cargar_int_al_buff(b_respuesta, current_query_pc);
+            // Marcar que se solicitó desalojo
+            pthread_mutex_lock(&mutex_desalojo);
+            desalojo_solicitado = true;
+            pthread_mutex_unlock(&mutex_desalojo);
             
-            t_paquete* paquete_resp = crear_super_paquete(WORKER_DESALOJAR_QUERY, b_respuesta);
-            enviar_paquete(paquete_resp, fd_master);
-            eliminar_paquete(paquete_resp);
+            // El Worker enviará la respuesta con el PC cuando termine de desalojar
+            // (desde procesar_query cuando detecte desalojo_solicitado)
             
-            log_info(log_worker, "## Query %d: Desalojo confirmado. PC enviado: %d", query_id_desalojo, current_query_pc);
-            
-            // TODO: Implementar lógica real de desalojo (interrumpir ejecución)
-            // Por ahora solo informamos el PC actual
             break;
         }
         case -1:
@@ -263,11 +262,23 @@ void procesar_query(int query_id, char* query_path) {
     char linea[256];
     int pc = 0;
     bool query_error = false;
+    bool query_desalojada = false;
     
     while(fgets(linea, sizeof(linea), archivo_query)) {
         
         // Actualizar PC global para desalojo
         current_query_pc = pc;
+        
+        // Verificar si se solicitó desalojo
+        pthread_mutex_lock(&mutex_desalojo);
+        if(desalojo_solicitado) {
+            log_info(log_worker, "## Query %d: Desalojada por pedido del Master", query_id);
+            query_desalojada = true;
+            desalojo_solicitado = false; // Resetear flag
+            pthread_mutex_unlock(&mutex_desalojo);
+            break;
+        }
+        pthread_mutex_unlock(&mutex_desalojo);
         
         linea[strcspn(linea, "\n")] = 0;
         
@@ -301,20 +312,35 @@ void procesar_query(int query_id, char* query_path) {
     fclose(archivo_query);
     free(ruta_completa);
     
-    if(query_error) {
+    if(query_desalojada) {
+        // Hacer FLUSH de todos los archivos modificados
+        log_info(log_worker, "Query %d: Realizando FLUSH antes de desalojo", query_id);
+        flush_todas_las_paginas_modificadas();
+        
+        // Responder con el PC actual al Master
+        t_buffer* b_respuesta = crear_buffer();
+        cargar_int_al_buff(b_respuesta, query_id);
+        cargar_int_al_buff(b_respuesta, current_query_pc);
+        
+        t_paquete* paquete_resp = crear_super_paquete(WORKER_DESALOJAR_QUERY, b_respuesta);
+        enviar_paquete(paquete_resp, fd_master);
+        eliminar_paquete(paquete_resp);
+        
+        log_info(log_worker, "Query %d: Desalojo completado. PC enviado: %d", query_id, current_query_pc);
+    } else if(query_error) {
         log_info(log_worker, "Query %d finalizada con error", query_id);
     } else {
         log_info(log_worker, "Query %d finalizada exitosamente", query_id);
+        
+        // Notificar al Master que la query terminó normalmente
+        t_buffer* buffer_fin = crear_buffer();
+        cargar_int_al_buff(buffer_fin, query_id);
+        t_paquete* paquete_fin = crear_super_paquete(WORKER_FIN_QUERY, buffer_fin);
+        enviar_paquete(paquete_fin, fd_master);
+        eliminar_paquete(paquete_fin);
+        
+        log_info(log_worker, "## Query %d: Notificación de finalización enviada al Master", query_id);
     }
-    
-    // Notificar al Master que la query terminó
-    t_buffer* buffer_fin = crear_buffer();
-    cargar_int_al_buff(buffer_fin, query_id);
-    t_paquete* paquete_fin = crear_super_paquete(WORKER_FIN_QUERY, buffer_fin);
-    enviar_paquete(paquete_fin, fd_master);
-    eliminar_paquete(paquete_fin);
-    
-    log_info(log_worker, "## Query %d: Notificación de finalización enviada al Master", query_id);
     
     // DESBLOQUEAR: Permitir que otra query se ejecute en este Worker
     pthread_mutex_unlock(&mutex_query_execution);

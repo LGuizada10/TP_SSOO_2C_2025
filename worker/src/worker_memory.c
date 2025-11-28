@@ -216,6 +216,34 @@ void simular_retardo_memoria() {
     usleep(RETARDO_MEMORIA * 1000);
 }
 
+void flush_todas_las_paginas_modificadas() {
+    pthread_mutex_lock(&internal_memory->memory_mutex);
+    
+    log_info(log_worker, "Query %d: Iniciando FLUSH de todas las páginas modificadas", current_query_id);
+    
+    int paginas_escritas = 0;
+    for(int i = 0; i < list_size(internal_memory->physical_pages); i++) {
+        t_page* page = list_get(internal_memory->physical_pages, i);
+        if(page->modified && page->present) {
+            log_info(log_worker, "Query %d: FLUSH - File: %s - Tag: %s - Página: %d", 
+                     current_query_id, page->file_tag.file_name, page->file_tag.tag, page->page_number);
+            
+            if(escribir_pagina_en_storage(page)) {
+                page->modified = false;
+                paginas_escritas++;
+            } else {
+                log_error(log_worker, "Query %d: Error al escribir página %d de %s:%s en Storage", 
+                         current_query_id, page->page_number, page->file_tag.file_name, page->file_tag.tag);
+            }
+        }
+    }
+    
+    log_info(log_worker, "Query %d: FLUSH completado. %d páginas escritas en Storage", 
+             current_query_id, paginas_escritas);
+    
+    pthread_mutex_unlock(&internal_memory->memory_mutex);
+}
+
 // ========================== COMUNICACIÓN CON STORAGE ==========================
 
 bool enviar_create_storage(char* file_name, char* tag) {
