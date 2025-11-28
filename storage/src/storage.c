@@ -1421,7 +1421,6 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             log_info(log_storage, "ruta del BLOQUE FISICO : %s", bloque_fisico_asignado);
             struct stat st_2;
             stat(bloque_fisico_asignado, &st_2);
-            log_info(log_storage,"CANTIDAD DE LINK DEL BLOQUE FISICO: %lu",st_2.st_nlink);
             if( st_2.st_nlink > 1){//el bloque fisico esta linkeado a si mismo y a un bloque logico mas, entonces debo buscar un bloque fisico libre en el bitmap
                 int nuevo_bloque_fisico_index = buscar_primer_bit_libre(global_bitmap);
                 if(nuevo_bloque_fisico_index == -1){
@@ -1435,7 +1434,6 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 unlink(ruta_bloque_logico_especifico);
                 log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <0>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
 
-                
                 char* nuevo_bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
                 char* nuevo_bloque_fisico_formateado = string_repeat('0', 4 - strlen(string_itoa(nuevo_bloque_fisico_index)));
                 string_append(&nuevo_bloque_fisico_formateado, string_itoa(nuevo_bloque_fisico_index));
@@ -1457,19 +1455,18 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 } else {
                     fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
                     fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
+// HABRIA QUE ESCRIBIR EL DATA_A_ESCRIBIR DE FORMA RECURSIVA A NUEVOS BLOQUES FISICOS SI NO SE ESCRIBIO TODO EL CONTENIDO
+// YA QUE SOLAMENTE NOSOTROS ESCRIBIMOS HASTA BLOCKSIZE Y HACE LO MISMO PARA TODOS LOS BLOQUES LOGICOS, QUE NO DEBERIA HACERLO
                     fflush(archivo_nuevo_bloque_fisico);
                     fclose(archivo_nuevo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
                     //AGREGAR NUEVO VALOR HASH A LA CONFIG
                     // --- Lectura del contenido ---
-                    char* contenido_new = malloc(BLOCK_SIZE + 1);
-                    memset(contenido_new, 0, BLOCK_SIZE + 1);
-                    fread(contenido_new, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
-                    fclose(archivo_nuevo_bloque_fisico);
 
+                    log_info(log_storage, "DATA A ESCRIBIR a HASHEAR %s",    data_a_escribir);
 
                     // --- Hash ---
-                    char* hash = crypto_md5(contenido_new, BLOCK_SIZE);
+                    char* hash = crypto_md5(data_a_escribir, BLOCK_SIZE);
                     log_info(log_storage, "HASH : %s", hash);
 
                     // --- Guardar o actualizar el hash ---
@@ -1492,7 +1489,6 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     config_save(hash_config);
                     config_destroy(hash_config);
                     free(key_new_bloque_fisico);
-                    free(contenido_new);
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
             }else{//escribo directo en el bloque asignado
@@ -1506,16 +1502,9 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     fflush(archivo_bloque_fisico);
                     fclose(archivo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
-                    //CAMBIAR VALOR HASH EN LA CONFIG
-                    // --- Lectura del contenido ---
-                    char* contenido = malloc(BLOCK_SIZE + 1);
-                    memset(contenido, 0, BLOCK_SIZE + 1);
-                    fread(contenido, sizeof(char), BLOCK_SIZE, archivo_bloque_fisico);
-                    fclose(archivo_bloque_fisico);
-
 
                     // --- Hash ---
-                    char* hash = crypto_md5(contenido, BLOCK_SIZE);
+                    char* hash = crypto_md5(data_a_escribir, BLOCK_SIZE);
                     log_info(log_storage, "HASH : %s", hash);
 
                     // --- Guardar o actualizar el hash ---
@@ -1537,7 +1526,6 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     config_set_value(hash_config, key_bloque_fisico, hash);
                     config_save(hash_config);
                     config_destroy(hash_config);
-                    free(contenido);
                     free(key_bloque_fisico);
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
