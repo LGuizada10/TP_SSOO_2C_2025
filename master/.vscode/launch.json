@@ -6,7 +6,7 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/bin/${workspaceFolderBasename}",
-      "args": ["${workspaceFolder}/master_memwork_y_err.config"],
+      "args": ["${workspaceFolder}/master_storage.config"],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
       "environment": [],
