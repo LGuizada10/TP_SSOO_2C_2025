@@ -1006,9 +1006,6 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
 
 bool truncate_file(char* file_name,char* tag,int size_new,int query_identificador){ 
     char* ruta_file = construir_ruta(path_files_dir, file_name);
-
-
-
     struct stat st;
     if (stat(ruta_file, &st) != 0) {
         free(ruta_file);
@@ -1136,18 +1133,6 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
                 pthread_mutex_lock(&mutex_global_bitmap);
                 bitarray_clean_bit(global_bitmap, indice_bloque);
                 pthread_mutex_unlock(&mutex_global_bitmap);
-                FILE* archivo_bitmap = fopen(path_bitmap_bin_file, "wb");
-                if (archivo_bitmap == NULL) {
-                    log_error(log_storage, "Error al abrir el archivo bitmap.bin para actualizar");
-                } else {
-                    size_t tamanio_bytes = global_bitmap->size;
-                    size_t escritos = fwrite(global_bitmap->bitarray, sizeof(uint8_t), tamanio_bytes, archivo_bitmap);
-                    if (escritos != tamanio_bytes) {
-                        log_error(log_storage, "Error al escribir el bitmap actualizado en disco");
-                    } else {
-                    }
-                    fclose(archivo_bitmap);
-                }
             }
             free(ruta_bloque_fisico_a_eliminar);
             
@@ -1158,7 +1143,6 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
             free(str_cant_bloques_actuales);
         }
         
-    }else if(size_new == size_old){
     }
 
     char* string_de_bloques_truncate = string_new();
@@ -1243,8 +1227,10 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             list_add(lista_bloques_commit, string_duplicate(bloques_commit[i]));
             cantidad_bloques++;
         }
-        
-        
+        //bloques_commit[i] son los bloques fisicos
+        // i  son los bloques logicos
+        // lista_bloques_commit va a tener los bloques fisicos en orden de bloques logicos
+
         // Cargar el indice de hashes
         t_config* hash_index_config = config_create(path_blocks_hash_index_config_file);
         
@@ -1262,12 +1248,20 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             char bloque_fisico_key[10];
             snprintf(bloque_fisico_key, sizeof(bloque_fisico_key), "block%04d", atoi(numero_bloque_fisico));
             
+
+            
+            
+            
             // Obtener hash del bloque fisico actual
             char* hash_actual = config_get_string_value(hash_index_config, bloque_fisico_key);
             
             // Buscar si hay un bloque anterior con el mismo hash
             bool duplicado_encontrado = false;
             for(int j = 0; j < bloque_logico; j++){
+                if(bloque_logico==j){
+                    continue;
+
+                }
                 char* numero_bloque_previo = list_get(lista_bloques_commit, j);
                 char bloque_previo_key[10];
                 snprintf(bloque_previo_key, sizeof(bloque_previo_key), "block%04d", atoi(numero_bloque_previo));
@@ -1276,7 +1270,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                 
                 // Si los hashes coinciden, es un duplicado
                 if(strcmp(hash_actual, hash_previo) == 0){
-                    
+                    char* ruta_bloque_fisico_auxiliar = construir_ruta(path_physical_blocks_dir, string_from_format("%s.dat", bloque_fisico_key));
                     // Eliminar el archivo logico actual
                     char nombre_bloque_logico[15];
                     snprintf(nombre_bloque_logico, sizeof(nombre_bloque_logico), "%06d.dat", bloque_logico);
@@ -1407,8 +1401,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
             enviar_respuesta_a_worker("Bloque lógico no asignado", socket_del_worker, ESCRITURA_BLOQUE);
             return;
         } else {
-            char** bloques_fisicos_asignados = config_get_array_value(config_meta, "BLOQUES");
-            if(!bloques_fisicos_asignados || numero_bloque_logico >= string_array_size(bloques_fisicos_asignados)) {
+            if( numero_bloque_logico >= list_size(lista_bloques)) {
                 log_warning(log_storage, "Error al obtener bloque físico para bloque lógico %d", numero_bloque_logico);
                 enviar_respuesta_a_worker("Error al obtener bloque físico", socket_del_worker, ESCRITURA_BLOQUE);
                 string_array_destroy(bloques_asignados);
@@ -1416,7 +1409,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 config_destroy(config_meta);
                 return;
             }
-            char* bloque_fisico_numero = bloques_fisicos_asignados[numero_bloque_logico];
+            char* bloque_fisico_numero = list_get(lista_bloques,numero_bloque_logico);
             int bloque_fisico = atoi(bloque_fisico_numero);
             // Construir la ruta completa del bloque físico
             char* bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
@@ -1443,19 +1436,15 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 //deslinkear el bloque logico del bloque fisico 0
                 unlink(ruta_bloque_logico_especifico);
                 log_info(log_storage, "##<%d> - <%s>:<%s> Se eliminó el hard link del bloque lógico <%d> al bloque físico <0>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
-
+                //bloques_asignados[numero_bloque_logico] = string_itoa(nuevo_bloque_fisico_index);
+                list_replace(lista_bloques, numero_bloque_logico, strdup(string_itoa(nuevo_bloque_fisico_index)));
                 char* nuevo_bloque_fisico_path = construir_ruta(path_physical_blocks_dir, "block");
                 char* nuevo_bloque_fisico_formateado = string_repeat('0', 4 - strlen(string_itoa(nuevo_bloque_fisico_index)));
                 string_append(&nuevo_bloque_fisico_formateado, string_itoa(nuevo_bloque_fisico_index));
                 string_append(&nuevo_bloque_fisico_formateado, ".dat");
                 string_append(&nuevo_bloque_fisico_path, nuevo_bloque_fisico_formateado);
                 free(nuevo_bloque_fisico_formateado);
-                //linkear el bloque logico al nuevo bloque fisico
-                if (link(nuevo_bloque_fisico_path, ruta_bloque_logico_especifico) == 0) {
-                    log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, nuevo_bloque_fisico_index);
-                } else {
-                    log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
-                }
+
                 log_info(log_storage, "ruta del nuevo bloque fisico path: %s", nuevo_bloque_fisico_path);
                 FILE* archivo_nuevo_bloque_fisico = fopen(nuevo_bloque_fisico_path, "r+");
                 if (archivo_nuevo_bloque_fisico == NULL) {
@@ -1465,8 +1454,6 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 } else {
                     fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
                     fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
-                    // HABRIA QUE ESCRIBIR EL DATA_A_ESCRIBIR DE FORMA RECURSIVA A NUEVOS BLOQUES FISICOS SI NO SE ESCRIBIO TODO EL CONTENIDO
-                    // YA QUE SOLAMENTE NOSOTROS ESCRIBIMOS HASTA BLOCKSIZE Y HACE LO MISMO PARA TODOS LOS BLOQUES LOGICOS, QUE NO DEBERIA HACERLO
                     fflush(archivo_nuevo_bloque_fisico);
                     fclose(archivo_nuevo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
@@ -1499,8 +1486,16 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     config_save(hash_config);
                     config_destroy(hash_config);
                     free(key_new_bloque_fisico);
+                    //linkear el bloque logico al nuevo bloque fisico
+                    if (link(nuevo_bloque_fisico_path, ruta_bloque_logico_especifico) == 0) {
+                        log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, nuevo_bloque_fisico_index);
+                    } else {
+                        log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
+                    }
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
+
+                
             }else{//escribo directo en el bloque asignado
                 FILE* archivo_bloque_fisico = fopen(bloque_fisico_asignado, "r+");
                 if (archivo_bloque_fisico == NULL) {
@@ -1537,14 +1532,30 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     config_save(hash_config);
                     config_destroy(hash_config);
                     free(key_bloque_fisico);
+                    //linkear el bloque logico al nuevo bloque fisico
+                    if (link(bloque_fisico_asignado, ruta_bloque_logico_especifico) == 0) {
+                        log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, bloque_fisico_numero);
+                    } else {
+                        log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
+                    }
                     enviar_respuesta_a_worker("OK", socket_del_worker, ESCRITURA_BLOQUE);
                 }
             }
         }
         free(ruta_bloque_logico_especifico);
     }
+    char* string_de_bloques_truncate = string_new();
+    string_append(&string_de_bloques_truncate, "[");
+    for(int i = 0; i < list_size(lista_bloques); i++) {
+        if(i > 0) string_append(&string_de_bloques_truncate, ",");
+        char* bloque_num = list_get(lista_bloques, i);
+        string_append(&string_de_bloques_truncate, bloque_num);
+    }
+    string_append(&string_de_bloques_truncate, "]");
+    config_set_value(config_meta, "BLOQUES", string_de_bloques_truncate); 
     config_save(config_meta);
     config_destroy(config_meta);
+
     free(ruta_meta);
     return;
 }
