@@ -1283,6 +1283,16 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                     char* ruta_bloque_logico = construir_ruta(ruta_commit_logical_blocks, nombre_bloque_logico);
                     
                     if(unlink(ruta_bloque_logico) == 0){
+                        //TODO: actualizar bitmap si el st_nlink del bloque fisico bajo a 1
+                        char* ruta_bloque_fisico_check_ref = NULL;
+                        ruta_bloque_fisico_check_ref = construir_ruta(path_physical_blocks_dir, bloque_fisico_key);
+                        ruta_bloque_fisico_check_ref = construir_ruta(ruta_bloque_fisico_check_ref, ".dat");
+                        struct stat st_bfcr;
+                        stat(ruta_bloque_fisico_check_ref, &st_bfcr);
+                        if(st_bfcr.st_nlink == 1){
+                            bitarray_clean_bit(global_bitmap, numero_bloque_fisico);
+                        }
+                        free(ruta_bloque_fisico_check_ref);
                     }
                     
                     // Crear hard link al bloque fisico del original
