@@ -23,6 +23,7 @@ int worker_id;
 
 t_internal_memory* internal_memory;
 int current_query_id;
+int current_query_pc = 0; // PC actual de la query en ejecución
 
 // Mutex para evitar ejecución concurrente de queries en el mismo Worker
 pthread_mutex_t mutex_query_execution = PTHREAD_MUTEX_INITIALIZER;
@@ -178,6 +179,29 @@ void manejar_comunicacion_master(){
         case HANDSHAKE_MASTER_WORKER:
             // manejado en conectarse_a_master
             break;
+        case WORKER_DESALOJAR_QUERY: {
+            // El Master pide desalojar una query en ejecución
+            t_buffer* buffer_desalojo = recibir_buffer(fd_master);
+            int query_id_desalojo = extraer_int_buffer(buffer_desalojo);
+            free(buffer_desalojo);
+            
+            log_info(log_worker, "## Query %d: Recibida solicitud de desalojo desde Master", query_id_desalojo);
+            
+            // Responder con el PC actual
+            t_buffer* b_respuesta = crear_buffer();
+            cargar_int_al_buff(b_respuesta, query_id_desalojo);
+            cargar_int_al_buff(b_respuesta, current_query_pc);
+            
+            t_paquete* paquete_resp = crear_super_paquete(WORKER_DESALOJAR_QUERY, b_respuesta);
+            enviar_paquete(paquete_resp, fd_master);
+            eliminar_paquete(paquete_resp);
+            
+            log_info(log_worker, "## Query %d: Desalojo confirmado. PC enviado: %d", query_id_desalojo, current_query_pc);
+            
+            // TODO: Implementar lógica real de desalojo (interrumpir ejecución)
+            // Por ahora solo informamos el PC actual
+            break;
+        }
         case -1:
             log_error(log_worker, "Cerrando conexion con el master %d",fd_master);
             key=false;
@@ -238,8 +262,12 @@ void procesar_query(int query_id, char* query_path) {
     
     char linea[256];
     int pc = 0;
+    bool query_error = false;
     
     while(fgets(linea, sizeof(linea), archivo_query)) {
+        
+        // Actualizar PC global para desalojo
+        current_query_pc = pc;
         
         linea[strcspn(linea, "\n")] = 0;
         
@@ -250,23 +278,34 @@ void procesar_query(int query_id, char* query_path) {
         
         t_instruction* instruccion = parsear_instruccion(linea);
         if(instruccion) {
-            ejecutar_instruccion(instruccion);
+            if(!ejecutar_instruccion(instruccion)) {
+                log_error(log_worker, "Query %d terminada por error en Storage al ejecutar: %s", query_id, linea);
+                query_error = true;
+                liberar_instruccion(instruccion);
+                break;
+            }
             
             // Log obligatorio: Instruccion realizada
             log_info(log_worker, "## Query %d: - Instrucción realizada: %s", query_id, linea);
             
-            liberar_instruccion(instruccion);
-            
             if(instruccion->type == INSTR_END) {
+                liberar_instruccion(instruccion);
                 break;
             }
+            
+            liberar_instruccion(instruccion);
         }
         pc++;
     }
     
     fclose(archivo_query);
     free(ruta_completa);
-    log_info(log_worker, "Query %d finalizada", query_id);
+    
+    if(query_error) {
+        log_info(log_worker, "Query %d finalizada con error", query_id);
+    } else {
+        log_info(log_worker, "Query %d finalizada exitosamente", query_id);
+    }
     
     // Notificar al Master que la query terminó
     t_buffer* buffer_fin = crear_buffer();
@@ -383,48 +422,43 @@ t_instruction* parsear_instruccion(char* linea) {
     return instruccion;
 }
 
-void ejecutar_instruccion(t_instruction* instruccion) {
+bool ejecutar_instruccion(t_instruction* instruccion) {
 
-    // TODO: Agregar manejo de respuesta desde storage.
+    // Manejo de respuesta desde storage para terminar queries en caso de error
     switch(instruccion->type) {
         case INSTR_CREATE:
-            ejecutar_create(instruccion->file_name, instruccion->tag);
-            break;
+            return ejecutar_create(instruccion->file_name, instruccion->tag);
         case INSTR_TRUNCATE:
-            ejecutar_truncate(instruccion->file_name, instruccion->tag, instruccion->size);
-            break;
+            return ejecutar_truncate(instruccion->file_name, instruccion->tag, instruccion->size);
         case INSTR_WRITE:
             ejecutar_write(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->content);
-            break;
+            return true;
         case INSTR_READ:
             ejecutar_read(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->size);
-            break;
+            return true;
         case INSTR_TAG:
-            ejecutar_tag(instruccion->file_name, instruccion->tag, instruccion->dest_file_name, instruccion->dest_tag);
-            break;
+            return ejecutar_tag(instruccion->file_name, instruccion->tag, instruccion->dest_file_name, instruccion->dest_tag);
         case INSTR_COMMIT:
-            ejecutar_commit(instruccion->file_name, instruccion->tag);
-            break;
+            return ejecutar_commit(instruccion->file_name, instruccion->tag);
         case INSTR_FLUSH:
-            ejecutar_flush(instruccion->file_name, instruccion->tag);
-            break;
+            return ejecutar_flush(instruccion->file_name, instruccion->tag);
         case INSTR_DELETE:
-            ejecutar_delete(instruccion->file_name, instruccion->tag);
-            break;
+            return ejecutar_delete(instruccion->file_name, instruccion->tag);
         case INSTR_END:
             log_info(log_worker, "Finalizando query");
-            break;
+            return true;
     }
+    return false;
 }
 
-void ejecutar_create(char* file_name, char* tag) {
+bool ejecutar_create(char* file_name, char* tag) {
     log_info(log_worker, "CREATE %s:%s", file_name, tag);
-    enviar_create_storage(file_name, tag);
+    return enviar_create_storage(file_name, tag);
 }
 
-void ejecutar_truncate(char* file_name, char* tag, int size) {
+bool ejecutar_truncate(char* file_name, char* tag, int size) {
     log_info(log_worker, "TRUNCATE %s:%s %d", file_name, tag, size);
-    enviar_truncate_storage(file_name, tag, size);
+    return enviar_truncate_storage(file_name, tag, size);
 }
 
 void ejecutar_write(char* file_name, char* tag, int address, char* content) {
@@ -491,22 +525,24 @@ void ejecutar_read(char* file_name, char* tag, int address, int size) {
     log_info(log_worker, "READ completado en página %d offset %d", page_number, offset);
 }
 
-void ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
+bool ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
     log_info(log_worker, "TAG %s:%s %s:%s", src_file, src_tag, dest_file, dest_tag);
-    enviar_tag_storage(src_file, src_tag, dest_file, dest_tag);
+    return enviar_tag_storage(src_file, src_tag, dest_file, dest_tag);
 }
 
-void ejecutar_commit(char* file_name, char* tag) {
+bool ejecutar_commit(char* file_name, char* tag) {
     log_info(log_worker, "COMMIT %s:%s", file_name, tag);
     
-    // Hacer FLUSH  antes del COMMIT
-    ejecutar_flush(file_name, tag);
+    // Hacer FLUSH antes del COMMIT
+    if(!ejecutar_flush(file_name, tag)) {
+        return false;
+    }
     
     // Enviar COMMIT al storage
-    enviar_commit_storage(file_name, tag);
+    return enviar_commit_storage(file_name, tag);
 }
 
-void ejecutar_flush(char* file_name, char* tag) {
+bool ejecutar_flush(char* file_name, char* tag) {
     log_info(log_worker, "FLUSH %s:%s", file_name, tag);
     
     pthread_mutex_lock(&internal_memory->memory_mutex);
@@ -515,11 +551,15 @@ void ejecutar_flush(char* file_name, char* tag) {
     char* key = crear_file_tag_key(file_name, tag);
     t_page_table* page_table = dictionary_get(internal_memory->page_tables, key);
     
+    bool exito = true;
     if(page_table) {
         for(int i = 0; i < list_size(page_table->pages); i++) {
             t_page* page = list_get(page_table->pages, i);
             if(page->modified && page->present) {
-                escribir_pagina_en_storage(page);
+                if(!escribir_pagina_en_storage(page)) {
+                    exito = false;
+                    break;  // Si falla una escritura, detener el flush
+                }
                 page->modified = false;
             }
         }
@@ -527,9 +567,10 @@ void ejecutar_flush(char* file_name, char* tag) {
     
     free(key);
     pthread_mutex_unlock(&internal_memory->memory_mutex);
+    return exito;
 }
 
-void ejecutar_delete(char* file_name, char* tag) {
+bool ejecutar_delete(char* file_name, char* tag) {
     log_info(log_worker, "DELETE %s:%s", file_name, tag);
     
     // Limpiar paginas de memoria interna del file:tag
@@ -572,7 +613,7 @@ void ejecutar_delete(char* file_name, char* tag) {
     pthread_mutex_unlock(&internal_memory->memory_mutex);
     
     // Enviar DELETE al storage
-    enviar_delete_storage(file_name, tag);
+    return enviar_delete_storage(file_name, tag);
 }
     
 int main(int argc, char* argv[]) {

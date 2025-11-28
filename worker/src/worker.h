@@ -94,33 +94,33 @@ void procesar_query_hilo(void* args_ptr);
 
 // Query Interpreter
 t_instruction* parsear_instruccion(char* linea);
-void ejecutar_instruccion(t_instruction* instruccion);
-void ejecutar_create(char* file_name, char* tag);
-void ejecutar_truncate(char* file_name, char* tag, int size);
+bool ejecutar_instruccion(t_instruction* instruccion);
+bool ejecutar_create(char* file_name, char* tag);
+bool ejecutar_truncate(char* file_name, char* tag, int size);
 void ejecutar_write(char* file_name, char* tag, int address, char* content);
 void ejecutar_read(char* file_name, char* tag, int address, int size);
-void ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag);
-void ejecutar_commit(char* file_name, char* tag);
-void ejecutar_flush(char* file_name, char* tag);
-void ejecutar_delete(char* file_name, char* tag);
+bool ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag);
+bool ejecutar_commit(char* file_name, char* tag);
+bool ejecutar_flush(char* file_name, char* tag);
+bool ejecutar_delete(char* file_name, char* tag);
 void liberar_instruccion(t_instruction* instruccion);
 
 // Memoria interna
 t_page* obtener_pagina(char* file_name, char* tag, int page_number);
 t_page* cargar_pagina_desde_storage(char* file_name, char* tag, int page_number);
-void escribir_pagina_en_storage(t_page* page);
+bool escribir_pagina_en_storage(t_page* page);
 t_page* seleccionar_victima(void);
 void algoritmo_lru_actualizar(t_page* page);
 t_page* algoritmo_lru_seleccionar_victima(void);
 t_page* algoritmo_clock_seleccionar_victima(void);
 void simular_retardo_memoria(void);
 
-void enviar_create_storage(char* file_name, char* tag);
-void enviar_truncate_storage(char* file_name, char* tag, int size);
-void enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag);
-void enviar_commit_storage(char* file_name, char* tag);
-void enviar_delete_storage(char* file_name, char* tag);
-void enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data);
+bool enviar_create_storage(char* file_name, char* tag);
+bool enviar_truncate_storage(char* file_name, char* tag, int size);
+bool enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag);
+bool enviar_commit_storage(char* file_name, char* tag);
+bool enviar_delete_storage(char* file_name, char* tag);
+bool enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data);
 void* recibir_read_block_storage(char* file_name, char* tag, int block_number);
 
 void enviar_resultado_read_master(char* file_name, char* tag, void* data, int size);

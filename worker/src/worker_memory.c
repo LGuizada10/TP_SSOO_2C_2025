@@ -129,12 +129,12 @@ t_page* cargar_pagina_desde_storage(char* file_name, char* tag, int page_number)
     return page;
 }
 
-void escribir_pagina_en_storage(t_page* page) {
+bool escribir_pagina_en_storage(t_page* page) {
     log_info(log_worker, "Escribiendo página %d del file %s:%s en storage", 
              page->page_number, page->file_tag.file_name, page->file_tag.tag);
     
-    enviar_write_block_storage(page->file_tag.file_name, page->file_tag.tag, 
-                              page->page_number, page->content);
+    return enviar_write_block_storage(page->file_tag.file_name, page->file_tag.tag, 
+                                      page->page_number, page->content);
 }
 
 t_page* seleccionar_victima() {
@@ -218,7 +218,7 @@ void simular_retardo_memoria() {
 
 // ========================== COMUNICACIÓN CON STORAGE ==========================
 
-void enviar_create_storage(char* file_name, char* tag) {
+bool enviar_create_storage(char* file_name, char* tag) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
@@ -233,20 +233,22 @@ void enviar_create_storage(char* file_name, char* tag) {
     if(respuesta == CREACION_FILE) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
-        if(strcmp(mensaje, "OK") == 0) {
+        bool exito = (strcmp(mensaje, "OK") == 0);
+        if(exito) {
             log_info(log_worker, "CREATE confirmado por storage para %s:%s", file_name, tag);
         } else {
-            log_error(log_worker, "Error en CREATE para %s:%s", file_name, tag);
+            log_error(log_worker, "Error en CREATE para %s:%s: %s", file_name, tag, mensaje);
         }
         free(mensaje);
-        free(buf_resp);        
-        
+        free(buf_resp);
+        return exito;
     } else {
         log_error(log_worker, "Error en CREATE para %s:%s", file_name, tag);
+        return false;
     }
 }
 
-void enviar_truncate_storage(char* file_name, char* tag, int size) {
+bool enviar_truncate_storage(char* file_name, char* tag, int size) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
@@ -262,17 +264,20 @@ void enviar_truncate_storage(char* file_name, char* tag, int size) {
     if(respuesta == TRUNCADO_ARCHIVO) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
-        if(strcmp(mensaje, "OK") == 0) {
+        bool exito = (strcmp(mensaje, "OK") == 0);
+        if(exito) {
             log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s tamaño %d", file_name, tag, size);
         } else {
             log_warning(log_worker, "TRUNCATE falló en storage: %s", mensaje);
         }
         free(mensaje);
         free(buf_resp);
+        return exito;
     }
+    return false;
 }
 
-void enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
+bool enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, src_file);
@@ -289,17 +294,20 @@ void enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* de
     if(respuesta == TAG_FILE) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
-        if(strcmp(mensaje, "OK") == 0) {
+        bool exito = (strcmp(mensaje, "OK") == 0);
+        if(exito) {
             log_info(log_worker, "TAG confirmado por storage: %s:%s -> %s:%s", src_file, src_tag, dest_file, dest_tag);
         } else {
             log_warning(log_worker, "TAG falló en storage: %s", mensaje);
         }
         free(mensaje);
         free(buf_resp);
+        return exito;
     }
+    return false;
 }
 
-void enviar_commit_storage(char* file_name, char* tag) {
+bool enviar_commit_storage(char* file_name, char* tag) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
@@ -318,6 +326,7 @@ void enviar_commit_storage(char* file_name, char* tag) {
     if(respuesta == COMMIT_TAG) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        bool exito = (strcmp(mensaje, "OK") == 0 || strcmp(mensaje, "NO") == 0);
         if(strcmp(mensaje, "OK") == 0) {
             log_info(log_worker, "COMMIT confirmado por storage para %s:%s", file_name, tag);
         } else if(strcmp(mensaje, "NO") == 0) {
@@ -327,26 +336,45 @@ void enviar_commit_storage(char* file_name, char* tag) {
         }
         free(mensaje);
         free(buf_resp);
-    }else {
-            log_error(log_worker, "COMMIT falló en storage");
-        }
+        return exito;
+    } else {
+        log_error(log_worker, "COMMIT falló en storage");
+        return false;
+    }
 }
 
-void enviar_delete_storage(char* file_name, char* tag) {
+bool enviar_delete_storage(char* file_name, char* tag) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
     cargar_string_al_buff(buffer, tag);
     
+    log_info(log_worker, "Enviando DELETE a storage para %s:%s", file_name, tag);
     t_paquete* paquete = crear_super_paquete(ELIMINAR_TAG, buffer);
     enviar_paquete(paquete, fd_storage);
     eliminar_paquete(paquete);
     
-    // Storage no envía respuesta para DELETE aún (solo break en switch)
-    log_info(log_worker, "DELETE enviado a storage para %s:%s", file_name, tag);
+    // Recibir respuesta del storage
+    op_code respuesta = recibir_operacion(fd_storage);
+    if(respuesta == ELIMINAR_TAG) {
+        t_buffer* buf_resp = recibir_buffer(fd_storage);
+        char* mensaje = extraer_string_buffer(buf_resp);
+        bool exito = (strcmp(mensaje, "OK") == 0);
+        if(exito) {
+            log_info(log_worker, "DELETE confirmado por storage para %s:%s", file_name, tag);
+        } else {
+            log_error(log_worker, "DELETE falló en storage: %s", mensaje);
+        }
+        free(mensaje);
+        free(buf_resp);
+        return exito;
+    } else {
+        log_error(log_worker, "DELETE falló en storage: respuesta inválida");
+        return false;
+    }
 }
 
-void enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
+bool enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
@@ -368,14 +396,17 @@ void enviar_write_block_storage(char* file_name, char* tag, int block_number, vo
         char* mensaje = extraer_string_buffer(buffer_respuesta);
         free(buffer_respuesta);
         
-        if(strcmp(mensaje, "OK") == 0) {
+        bool exito = (strcmp(mensaje, "OK") == 0);
+        if(exito) {
             log_info(log_worker, "WRITE_BLOCK confirmado por storage para %s:%s bloque %d", file_name, tag, block_number);
         } else {
             log_error(log_worker, "WRITE_BLOCK falló: %s", mensaje);
         }
         free(mensaje);
+        return exito;
     } else {
         log_error(log_worker, "Error al recibir respuesta de WRITE_BLOCK");
+        return false;
     }
 }
 
