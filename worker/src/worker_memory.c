@@ -375,6 +375,7 @@ bool enviar_delete_storage(char* file_name, char* tag) {
 }
 
 bool enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
+    log_info(log_worker, "data q mano a escribir: %s", data);
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);

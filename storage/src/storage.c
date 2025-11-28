@@ -1081,7 +1081,7 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
 
             link(block0, ruta_nuevo_bloque);
             list_add(lista_bloques_fisicos_truncate,"0");
-            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_identificador,file_name,tag,nuevo_bloque,block0);
+            log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <block0000.dat>", query_identificador,file_name,tag,nuevo_bloque);
             free(block0);
             free(ruta_nuevo_bloque);
             free(nuevo_bloque);
@@ -1455,8 +1455,8 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                 } else {
                     fseek(archivo_nuevo_bloque_fisico, 0, SEEK_SET);
                     fwrite(data_a_escribir, sizeof(char), BLOCK_SIZE, archivo_nuevo_bloque_fisico);
-// HABRIA QUE ESCRIBIR EL DATA_A_ESCRIBIR DE FORMA RECURSIVA A NUEVOS BLOQUES FISICOS SI NO SE ESCRIBIO TODO EL CONTENIDO
-// YA QUE SOLAMENTE NOSOTROS ESCRIBIMOS HASTA BLOCKSIZE Y HACE LO MISMO PARA TODOS LOS BLOQUES LOGICOS, QUE NO DEBERIA HACERLO
+                    // HABRIA QUE ESCRIBIR EL DATA_A_ESCRIBIR DE FORMA RECURSIVA A NUEVOS BLOQUES FISICOS SI NO SE ESCRIBIO TODO EL CONTENIDO
+                    // YA QUE SOLAMENTE NOSOTROS ESCRIBIMOS HASTA BLOCKSIZE Y HACE LO MISMO PARA TODOS LOS BLOQUES LOGICOS, QUE NO DEBERIA HACERLO
                     fflush(archivo_nuevo_bloque_fisico);
                     fclose(archivo_nuevo_bloque_fisico);
                     log_info(log_storage, "##<%d> - Bloque Lógico Escrito <%s>:<%s> - Número de Bloque: <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico);
