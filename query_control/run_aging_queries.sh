@@ -3,10 +3,10 @@
 CONFIG="query_ctrl.config"
 
 NOMBRES=(
-    "/home/utnso/tp-2025-2c-BaaaaaastA-/queries/AGING_1"
-    "/home/utnso/tp-2025-2c-BaaaaaastA-/queries/AGING_2"
-    "/home/utnso/tp-2025-2c-BaaaaaastA-/queries/AGING_3"
-    "/home/utnso/tp-2025-2c-BaaaaaastA-/queries/AGING_4"
+    "AGING_1"
+    "AGING_2"
+    "AGING_3"
+    "AGING_4"
 )
 
 PRIORIDADES=(20 20 20 20)   # Si después querés cambiar prioridad por tipo, acá lo podés modificar
