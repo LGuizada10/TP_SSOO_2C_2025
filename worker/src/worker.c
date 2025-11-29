@@ -331,6 +331,7 @@ void procesar_query(int query_id, char* query_path) {
         log_info(log_worker, "Query %d finalizada con error", query_id);
         t_buffer* buff_err = crear_buffer();
         cargar_int_al_buff(buff_err, query_id);
+        cargar_int_al_buff(buff_err, 0); // 0 = error
         t_paquete* paquete_err = crear_super_paquete(WORKER_FIN_QUERY, buff_err);
         enviar_paquete(paquete_err, fd_master);
         eliminar_paquete(paquete_err);
@@ -340,6 +341,7 @@ void procesar_query(int query_id, char* query_path) {
         // Notificar al Master que la query terminó normalmente
         t_buffer* buffer_fin = crear_buffer();
         cargar_int_al_buff(buffer_fin, query_id);
+        cargar_int_al_buff(buffer_fin, 1); // 1 = éxito
         t_paquete* paquete_fin = crear_super_paquete(WORKER_FIN_QUERY, buffer_fin);
         enviar_paquete(paquete_fin, fd_master);
         eliminar_paquete(paquete_fin);
@@ -462,11 +464,9 @@ bool ejecutar_instruccion(t_instruction* instruccion) {
         case INSTR_TRUNCATE:
             return ejecutar_truncate(instruccion->file_name, instruccion->tag, instruccion->size);
         case INSTR_WRITE:
-            ejecutar_write(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->content);
-            return true;
+            return ejecutar_write(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->content);
         case INSTR_READ:
-            ejecutar_read(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->size);
-            return true;
+            return ejecutar_read(instruccion->file_name, instruccion->tag, instruccion->address, instruccion->size);
         case INSTR_TAG:
             return ejecutar_tag(instruccion->file_name, instruccion->tag, instruccion->dest_file_name, instruccion->dest_tag);
         case INSTR_COMMIT:
@@ -492,7 +492,7 @@ bool ejecutar_truncate(char* file_name, char* tag, int size) {
     return enviar_truncate_storage(file_name, tag, size);
 }
 
-void ejecutar_write(char* file_name, char* tag, int address, char* content) {
+bool ejecutar_write(char* file_name, char* tag, int address, char* content) {
     log_info(log_worker, "WRITE %s:%s %d %s", file_name, tag, address, content);
     
     int content_len = strlen(content);
@@ -513,8 +513,9 @@ void ejecutar_write(char* file_name, char* tag, int address, char* content) {
         // Obtener pagina (cargarla si es necesario)
         t_page* page = obtener_pagina(file_name, tag, page_number);
         if(!page) {
-            log_error(log_worker, "No se pudo obtener la página %d para WRITE", page_number);
-            return;
+            log_error(log_worker, "Query %d: No se pudo obtener la página %d para WRITE - Abortando query", 
+                     current_query_id, page_number);
+            return false;
         }
         
         simular_retardo_memoria();
@@ -534,16 +535,18 @@ void ejecutar_write(char* file_name, char* tag, int address, char* content) {
     }
     
     log_info(log_worker, "WRITE completado: %d bytes escritos desde dirección %d", content_len, address);
+    return true;
 }
 
-void ejecutar_read(char* file_name, char* tag, int address, int size) {
+bool ejecutar_read(char* file_name, char* tag, int address, int size) {
     log_info(log_worker, "READ %s:%s %d %d", file_name, tag, address, size);
     
     // Reservar buffer para todos los datos a leer
     void* data = malloc(size);
     if(!data) {
-        log_error(log_worker, "No se pudo asignar memoria para READ de %d bytes", size);
-        return;
+        log_error(log_worker, "Query %d: No se pudo asignar memoria para READ de %d bytes", 
+                 current_query_id, size);
+        return false;
     }
     
     int bytes_read = 0;
@@ -563,9 +566,10 @@ void ejecutar_read(char* file_name, char* tag, int address, int size) {
         // Obtener pagina (cargarla si es necesario)
         t_page* page = obtener_pagina(file_name, tag, page_number);
         if(!page) {
-            log_error(log_worker, "No se pudo obtener la página %d para READ", page_number);
+            log_error(log_worker, "Query %d: No se pudo obtener la página %d para READ - Abortando query", 
+                     current_query_id, page_number);
             free(data);
-            return;
+            return false;
         }
         
         simular_retardo_memoria();
@@ -589,6 +593,7 @@ void ejecutar_read(char* file_name, char* tag, int address, int size) {
     
     free(data);
     log_info(log_worker, "READ completado: %d bytes leídos desde dirección %d", size, address);
+    return true;
 }
 
 bool ejecutar_tag(char* src_file, char* src_tag, char* dest_file, char* dest_tag) {
