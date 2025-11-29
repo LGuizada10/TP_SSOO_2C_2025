@@ -275,10 +275,11 @@ static void aging_ready(void) {
             t_query* q = queue_pop(cola_ready);
 
             if (q->estado == READY && q->prioridad > 0) {
+                int old = q->prioridad;
                 q->prioridad--;
                 log_info(log_master,
-                         "AGING: Query %d reduce prioridad a %d",
-                         q->id, q->prioridad);
+                    "## %d Cambio de prioridad: %d - %d",
+                    q->id, old, q->prioridad);
             }
 
             queue_push(aux, q);
@@ -507,15 +508,19 @@ static void evaluar_desalojo_si_corresponde(t_query* q_nueva) {
             t_query* q = buscar_query_por_socket(lista_querys, sock_qc);
             pthread_mutex_unlock(&mutex_lista_querys);
             if(q){
-                log_info(log_master,"## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
-                         q->id,q->prioridad,list_size(lista_workers));
+                pthread_mutex_lock(&mutex_lista_workers);
+                int cant = list_size(lista_workers);
+                pthread_mutex_unlock(&mutex_lista_workers);
+
+                log_info(log_master,
+                    "## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
+                    q->id, q->prioridad, cant);
                 q->estado = EXIT;
             }
             conectado = false;
             close(sock_qc);
             break;
         }
-        log_warning(log_master,"Operacion QC desconocida: %d",cod);
     }
 }
 
@@ -531,7 +536,6 @@ static void comunicacion_con_worker(int* socket_w){
             break;
         }
 
-        log_info(log_master, "Codigo de operacion WORKER: %d", cod_op_w);
 
         t_worker* w = buscar_worker_por_socket(lista_workers, sock_w);
 
@@ -604,12 +608,10 @@ static void comunicacion_con_worker(int* socket_w){
             t_query* q = buscar_query_por_id(lista_querys, qid);
         
             if (q && w) {
-                q->pc = pc;
-                q->estado = READY;
         
                 log_info(log_master,
-                    "## Worker %d desalojó la Query %d. Nuevo PC=%d",
-                    w->id, q->id, pc);
+                    "## Se desaloja la Query %d (%d) del Worker %d - Motivo: PRIORIDAD",
+                    q->id, q->prioridad, w->id);
 
                 // Sacar de EXEC
                 sacar_de_cola_exec(q);
@@ -659,7 +661,7 @@ static void comunicacion_con_worker(int* socket_w){
                 char* mensaje = extraer_string_buffer(b);  // Extraer mensaje de handshake
                 char* path = extraer_string_buffer(b);
                 int prio = extraer_int_buffer(b);
-                log_info(log_master,"Handshake QC recibido: %s", mensaje);
+                // log_info(log_master,"Handshake QC recibido: %s", mensaje);
                 free(mensaje);
                 free(b);
                 t_query* q = crear_estructura_query(path,prio,*sock_cliente);
