@@ -54,8 +54,15 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
                     // Guardar el frame_number de la victima antes de liberarla
                     int frame_reusado = victima->frame_number;
                     
-                    // Remover victima de las listas ANTES de liberar
-                    bool removed_from_table = list_remove_element(page_table->pages, victima);
+                    // CORRECCION: Remover victima de SU tabla de paginas (no de la tabla de la pagina entrante)
+                    char* key_victima = crear_file_tag_key(victima->file_tag.file_name, victima->file_tag.tag);
+                    t_page_table* pt_victima = dictionary_get(internal_memory->page_tables, key_victima);
+                    if(pt_victima) {
+                        list_remove_element(pt_victima->pages, victima);
+                    }
+                    free(key_victima);
+                    
+                    // Remover de physical pages (esto estaba bien)
                     bool removed_from_physical = list_remove_element(internal_memory->physical_pages, victima);
                     
                     // Liberar el marco en la frame_table ANTES de liberar la victima
@@ -75,8 +82,8 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
                     
                     // NO incrementamos used_pages porque estamos reemplazando (1 sale, 1 entra)
                     
-                    log_info(log_worker, "Query %d: Victima removida (tabla: %d, fisica: %d), marco %d reutilizado", 
-                             current_query_id, removed_from_table, removed_from_physical, frame_reusado);
+                    log_info(log_worker, "Query %d: Victima removida (tabla: SI, fisica: %d), marco %d reutilizado", 
+                             current_query_id, removed_from_physical, frame_reusado);
                 } else {
                     // Asignar nuevo marco
                     page->frame_number = asignar_marco_libre();
@@ -261,6 +268,7 @@ bool enviar_create_storage(char* file_name, char* tag) {
     if(respuesta == CREACION_FILE) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        
         bool exito = (strcmp(mensaje, "OK") == 0);
         if(exito) {
             log_info(log_worker, "CREATE confirmado por storage para %s:%s", file_name, tag);
@@ -268,7 +276,7 @@ bool enviar_create_storage(char* file_name, char* tag) {
             log_error(log_worker, "Error en CREATE para %s:%s: %s", file_name, tag, mensaje);
         }
         free(mensaje);
-        free(buf_resp);
+        free(buf_resp); // Liberar buffer al final
         return exito;
     } else {
         log_error(log_worker, "Error en CREATE para %s:%s", file_name, tag);
@@ -292,6 +300,7 @@ bool enviar_truncate_storage(char* file_name, char* tag, int size) {
     if(respuesta == TRUNCADO_ARCHIVO) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        
         bool exito = (strcmp(mensaje, "OK") == 0);
         if(exito) {
             log_info(log_worker, "TRUNCATE confirmado por storage para %s:%s tamaño %d", file_name, tag, size);
@@ -299,7 +308,7 @@ bool enviar_truncate_storage(char* file_name, char* tag, int size) {
             log_warning(log_worker, "TRUNCATE falló en storage: %s", mensaje);
         }
         free(mensaje);
-        free(buf_resp);
+        free(buf_resp); // Liberar buffer al final
         return exito;
     }
     return false;
@@ -322,6 +331,7 @@ bool enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* de
     if(respuesta == TAG_FILE) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        
         bool exito = (strcmp(mensaje, "OK") == 0);
         if(exito) {
             log_info(log_worker, "TAG confirmado por storage: %s:%s -> %s:%s", src_file, src_tag, dest_file, dest_tag);
@@ -329,7 +339,7 @@ bool enviar_tag_storage(char* src_file, char* src_tag, char* dest_file, char* de
             log_warning(log_worker, "TAG falló en storage: %s", mensaje);
         }
         free(mensaje);
-        free(buf_resp);
+        free(buf_resp); // Liberar buffer al final
         return exito;
     }
     return false;
@@ -354,6 +364,7 @@ bool enviar_commit_storage(char* file_name, char* tag) {
     if(respuesta == COMMIT_TAG) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        
         bool exito = (strcmp(mensaje, "OK") == 0 || strcmp(mensaje, "NO") == 0);
         if(strcmp(mensaje, "OK") == 0) {
             log_info(log_worker, "COMMIT confirmado por storage para %s:%s", file_name, tag);
@@ -363,7 +374,7 @@ bool enviar_commit_storage(char* file_name, char* tag) {
             log_error(log_worker, "COMMIT falló en storage: %s", mensaje);
         }
         free(mensaje);
-        free(buf_resp);
+        free(buf_resp); // Liberar buffer al final
         return exito;
     } else {
         log_error(log_worker, "COMMIT falló en storage");
@@ -387,6 +398,7 @@ bool enviar_delete_storage(char* file_name, char* tag) {
     if(respuesta == ELIMINAR_TAG) {
         t_buffer* buf_resp = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buf_resp);
+        
         bool exito = (strcmp(mensaje, "OK") == 0);
         if(exito) {
             log_info(log_worker, "DELETE confirmado por storage para %s:%s", file_name, tag);
@@ -394,7 +406,7 @@ bool enviar_delete_storage(char* file_name, char* tag) {
             log_error(log_worker, "DELETE falló en storage: %s", mensaje);
         }
         free(mensaje);
-        free(buf_resp);
+        free(buf_resp); // Liberar buffer al final
         return exito;
     } else {
         log_error(log_worker, "DELETE falló en storage: respuesta inválida");
@@ -403,7 +415,7 @@ bool enviar_delete_storage(char* file_name, char* tag) {
 }
 
 bool enviar_write_block_storage(char* file_name, char* tag, int block_number, void* data) {
-    log_info(log_worker, "data q mano a escribir: %s", data);
+    //log_info(log_worker, "data q mano a escribir: %s", data);
     t_buffer* buffer = crear_buffer();
     cargar_int_al_buff(buffer, current_query_id);
     cargar_string_al_buff(buffer, file_name);
@@ -423,16 +435,16 @@ bool enviar_write_block_storage(char* file_name, char* tag, int block_number, vo
     if(respuesta == ESCRITURA_BLOQUE) {
         t_buffer* buffer_respuesta = recibir_buffer(fd_storage);
         char* mensaje = extraer_string_buffer(buffer_respuesta);
-        free(buffer_respuesta);
         
         bool exito = (strcmp(mensaje, "OK") == 0);
         if(exito) {
             log_info(log_worker, "WRITE_BLOCK confirmado por storage para %s:%s bloque %d", file_name, tag, block_number);
         } else {
             log_error(log_worker, "WRITE_BLOCK falló: %s", mensaje);
-            return false;
         }
+        
         free(mensaje);
+        free(buffer_respuesta); // IMPORTANTE: Liberar buffer DESPUES de mensaje
         return exito;
     } else {
         log_error(log_worker, "Error al recibir respuesta de WRITE_BLOCK");
@@ -464,15 +476,16 @@ void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
             log_error(log_worker, "Query %d: Error en READ_BLOCK para %s:%s bloque %d: %s", 
                      current_query_id, file_name, tag, block_number, mensaje);
             free(mensaje);
-            free(buffer_respuesta);
+            free(buffer_respuesta); // Liberar al final
             return NULL;
         }
         
         // Es una lectura exitosa, mensaje contiene los datos del bloque
         void* data = malloc(BLOCK_SIZE);
         memcpy(data, mensaje, BLOCK_SIZE);
+        
         free(mensaje);
-        free(buffer_respuesta);
+        free(buffer_respuesta); // Liberar al final
         log_info(log_worker, "READ_BLOCK recibido desde storage para %s:%s bloque %d", file_name, tag, block_number);
         return data;
     } else {
