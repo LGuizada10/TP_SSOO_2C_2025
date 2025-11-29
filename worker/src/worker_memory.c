@@ -430,6 +430,7 @@ bool enviar_write_block_storage(char* file_name, char* tag, int block_number, vo
             log_info(log_worker, "WRITE_BLOCK confirmado por storage para %s:%s bloque %d", file_name, tag, block_number);
         } else {
             log_error(log_worker, "WRITE_BLOCK falló: %s", mensaje);
+            return false;
         }
         free(mensaje);
         return exito;
@@ -455,9 +456,18 @@ void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
     if(respuesta == LECTURA_BLOQUE) {
         t_buffer* buffer_respuesta = recibir_buffer(fd_storage);
         void* data = extraer_buffer(buffer_respuesta);
-        if (!data) {
+        if (strcmp(data, "Bloque logico no asignado / Lectura fuera de limite") != 0) {
             data = malloc(BLOCK_SIZE);
             memset(data, 0, BLOCK_SIZE);
+        }else{
+            log_info(log_worker, "Query %d finalizada con error", current_query_id);
+            /*t_buffer* buff_err_lec = crear_buffer();
+            cargar_int_al_buff(buff_err_lec, current_query_id);
+            t_paquete* paquete_err = crear_super_paquete(WORKER_FIN_QUERY, buff_err_lec);
+            enviar_paquete(paquete_err, fd_master);
+            eliminar_paquete(paquete_err);
+            free(buffer_respuesta);*/
+            return NULL;
         }
         free(buffer_respuesta);
         log_info(log_worker, "READ_BLOCK recibido desde storage para %s:%s bloque %d", file_name, tag, block_number);

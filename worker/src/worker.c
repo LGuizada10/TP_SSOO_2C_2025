@@ -329,6 +329,11 @@ void procesar_query(int query_id, char* query_path) {
         log_info(log_worker, "Query %d: Desalojo completado. PC enviado: %d", query_id, current_query_pc);
     } else if(query_error) {
         log_info(log_worker, "Query %d finalizada con error", query_id);
+        t_buffer* buff_err = crear_buffer();
+        cargar_int_al_buff(buff_err, query_id);
+        t_paquete* paquete_err = crear_super_paquete(WORKER_FIN_QUERY, buff_err);
+        enviar_paquete(paquete_err, fd_master);
+        eliminar_paquete(paquete_err);
     } else {
         log_info(log_worker, "Query %d finalizada exitosamente", query_id);
         
