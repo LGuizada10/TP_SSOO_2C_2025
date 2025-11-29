@@ -455,28 +455,35 @@ void* recibir_read_block_storage(char* file_name, char* tag, int block_number) {
     op_code respuesta = recibir_operacion(fd_storage);
     if(respuesta == LECTURA_BLOQUE) {
         t_buffer* buffer_respuesta = recibir_buffer(fd_storage);
-        void* data = extraer_buffer(buffer_respuesta);
-        if (strcmp(data, "Bloque logico no asignado / Lectura fuera de limite") != 0) {
-            data = malloc(BLOCK_SIZE);
-            memset(data, 0, BLOCK_SIZE);
-        }else{
-            log_info(log_worker, "Query %d finalizada con error", current_query_id);
-            /*t_buffer* buff_err_lec = crear_buffer();
+        char* mensaje = extraer_string_del_buff(buffer_respuesta);
+        
+        // Verificar si es un mensaje de error (lectura fuera de limite)
+        if (strcmp(mensaje, "Bloque logico no asignado / Lectura fuera de limite") == 0) {
+            log_error(log_worker, "Query %d: Lectura fuera de limite en %s:%s bloque %d", 
+                     current_query_id, file_name, tag, block_number);
+            
+            // Enviar notificacion a Master que la query finalizo con error
+            t_buffer* buff_err_lec = crear_buffer();
             cargar_int_al_buff(buff_err_lec, current_query_id);
             t_paquete* paquete_err = crear_super_paquete(WORKER_FIN_QUERY, buff_err_lec);
             enviar_paquete(paquete_err, fd_master);
             eliminar_paquete(paquete_err);
-            free(buffer_respuesta);*/
+            
+            free(mensaje);
+            free(buffer_respuesta);
             return NULL;
         }
+        
+        // Es una lectura exitosa, mensaje contiene los datos del bloque
+        void* data = malloc(BLOCK_SIZE);
+        memcpy(data, mensaje, BLOCK_SIZE);
+        free(mensaje);
         free(buffer_respuesta);
         log_info(log_worker, "READ_BLOCK recibido desde storage para %s:%s bloque %d", file_name, tag, block_number);
         return data;
     } else {
         log_error(log_worker, "Error en READ_BLOCK para %s:%s bloque %d", file_name, tag, block_number);
-        void* data = malloc(BLOCK_SIZE);
-        memset(data, 0, BLOCK_SIZE);
-        return data;
+        return NULL;
     }
 }
 
