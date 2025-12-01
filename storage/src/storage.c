@@ -346,7 +346,7 @@ void eliminar_directorio_recursivo(char* path) {
 }
 
 
-void cambiar_estado_bloque_a_libre( int indice_bloque,int id_query) {
+void cambiar_estado_bloque_a_libre( int indice_bloque) {
     pthread_mutex_lock(&mutex_global_bitmap);
 
     if (indice_bloque < 0 || indice_bloque >= bitarray_get_max_bit(global_bitmap)) {
@@ -378,10 +378,33 @@ void cambiar_estado_bloque_a_libre( int indice_bloque,int id_query) {
     pthread_mutex_unlock(&mutex_global_bitmap);
 }
 
+void cambiar_estado_bloque_a_ocupado(int indice_bloque) {
+    pthread_mutex_lock(&mutex_global_bitmap);
 
+    if (indice_bloque < 0 || indice_bloque >= bitarray_get_max_bit(global_bitmap)) {
+        pthread_mutex_unlock(&mutex_global_bitmap);
+        return;
+    }
 
+    bool estado_actual = bitarray_test_bit(global_bitmap, indice_bloque);
 
+    if (!estado_actual) {
+        bitarray_set_bit(global_bitmap, indice_bloque);
+    }
 
+    // Abrir archivo bitmap en modo escritura binaria
+    FILE* archivo_bitmap = fopen(path_bitmap_bin_file, "wb");
+    if (archivo_bitmap == NULL) {
+        pthread_mutex_unlock(&mutex_global_bitmap);
+        return;
+    }
+
+    size_t tamanio_bytes = global_bitmap->size;
+    size_t escritos = fwrite(global_bitmap->bitarray, sizeof(uint8_t), tamanio_bytes, archivo_bitmap);
+    fclose(archivo_bitmap);
+
+    pthread_mutex_unlock(&mutex_global_bitmap);
+}
 
 void crear_directorio( char* path) {
     if (mkdir(path, 0777) == -1) {
@@ -689,6 +712,7 @@ void crear_bloque_inicial() {
     if (access(ruta_logical_block, F_OK) != 0) {
         // Si no existe el enlace simbolico, lo crea
         link(block0, ruta_logical_block);
+        cambiar_estado_bloque_a_ocupado(0);
     } 
     // --- Actualizar metadata ---
     char* ruta_meta = construir_ruta(ruta_file_init_, "metadata.config");
@@ -972,6 +996,7 @@ bool duplicar_tag(char* nombre_archivo_origen, char* tag_origen, char* nombre_ar
                      bloque_fisico, bloque_logico_dest, strerror(errno));
         } else {
             log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%s> al bloque físico <%s>", query_id,nombre_archivo_destino,tag_destino,bloque_logico_dest,bloque_fisico);
+            cambiar_estado_bloque_a_ocupado(atoi(num_bloque));
         }
 
         free(bloque_fisico);
@@ -1131,7 +1156,7 @@ bool truncate_file(char* file_name,char* tag,int size_new,int query_identificado
                 // ES EL UNICO ENLACE QUE TIENE, ENTONCES LIBERO EL BLOQUE EN EL BITMAP
                 int indice_bloque = atoi(num_bloque_fisico);
                 pthread_mutex_lock(&mutex_global_bitmap);
-                bitarray_clean_bit(global_bitmap, indice_bloque);
+                cambiar_estado_bloque_a_libre(indice_bloque);
                 pthread_mutex_unlock(&mutex_global_bitmap);
             }
             free(ruta_bloque_fisico_a_eliminar);
@@ -1284,7 +1309,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                         struct stat st_bfcr;
                         stat(ruta_bloque_fisico_check_ref, &st_bfcr);
                         if(st_bfcr.st_nlink == 1){
-                            bitarray_clean_bit(global_bitmap, numero_bloque_fisico);
+                            cambiar_estado_bloque_a_libre(atoi(numero_bloque_fisico));
                         }
                         free(ruta_bloque_fisico_check_ref);
                     }
@@ -1296,6 +1321,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                     
                     if(link(ruta_bloque_fisico, ruta_bloque_logico) == 0){
                         bloques_deduplicados[bloque_logico] = string_duplicate(numero_bloque_previo);
+                        cambiar_estado_bloque_a_ocupado(atoi(numero_bloque_previo));
                     }else{
                         log_error(log_storage, "Error creando hard link. Manteniendo bloque original");
                         bloques_deduplicados[bloque_logico] = string_duplicate(numero_bloque_fisico);
@@ -1431,7 +1457,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     enviar_respuesta_a_worker("No hay bloques físicos libres", socket_del_worker, ESCRITURA_BLOQUE);
                     return;
                 }
-                bitarray_set_bit(global_bitmap, nuevo_bloque_fisico_index);
+                cambiar_estado_bloque_a_libre(nuevo_bloque_fisico_index);
                 log_info(log_storage, "##<%d> - Bloque Físico Reservado - Número de Bloque: <%d>", query_id_escritura, nuevo_bloque_fisico_index);
                 //deslinkear el bloque logico del bloque fisico 0
                 unlink(ruta_bloque_logico_especifico);
@@ -1488,6 +1514,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     free(key_new_bloque_fisico);
                     //linkear el bloque logico al nuevo bloque fisico
                     if (link(nuevo_bloque_fisico_path, ruta_bloque_logico_especifico) == 0) {
+                        cambiar_estado_bloque_a_ocupado(nuevo_bloque_fisico_index);
                         log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, nuevo_bloque_fisico_index);
                     } else {
                         log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
@@ -1534,6 +1561,7 @@ void escribir_bloque(int query_id_escritura, char* nombre_file_escritura, char* 
                     free(key_bloque_fisico);
                     //linkear el bloque logico al nuevo bloque fisico
                     if (link(bloque_fisico_asignado, ruta_bloque_logico_especifico) == 0) {
+                        cambiar_estado_bloque_a_ocupado(atoi(bloque_fisico));
                         log_info(log_storage, "##<%d> - <%s>:<%s> Se agregó el hard link del bloque lógico <%d> al bloque físico <%d>", query_id_escritura, nombre_file_escritura, tag_escritura, numero_bloque_logico, bloque_fisico_numero);
                     } else {
                         log_error(log_storage, "Error al vincular bloque lógico al nuevo bloque físico");
