@@ -11,6 +11,8 @@ void manejar_conexiones_entrantes(void);
 void comunicacion_con_query_control(int* socket_qc);
 void comunicacion_con_worker(int* socket_w);
 void sacar_de_cola_exec(t_query* q);
+static void* hilo_aging_query(void* arg); // ⬅️ CAMBIO: Nuevo prototipo para Aging por Query
+static void evaluar_desalojo_si_corresponde(t_query* q_nueva);
 
 /*──────────────────────────────────────────
  *          VARIABLES GLOBALES
@@ -165,72 +167,19 @@ void push_ready(t_query* q) {
     queue_push(cola_ready, q);
     pthread_mutex_unlock(&mutex_cola_ready);
 
-    /* ── DESALOJO POR PRIORIDAD ─────────────────────
-     * Si el algoritmo es PRIORIDADES:
-     *   - Busco la query de peor prioridad que esté en EXEC.
-     *   - Si la NUEVA query (q) tiene prioridad mejor (número menor),
-     *     le pido al Worker correspondiente que la desaloje.
-     */
+    /* Desalojo por prioridad y lanzamiento de hilo de aging por Query */ // ⬅️ CAMBIO: Reemplazo del bloque completo (293-364)
     if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0) {
-        pthread_mutex_lock(&mutex_cola_exec);
-
-        int      cant_exec = queue_size(cola_exec);
-        t_query* peor      = NULL;
-        int      peor_prio = -1;
-
-        t_queue* tmp = queue_create();
-
-        for (int i = 0; i < cant_exec; i++) {
-            t_query* e = queue_pop(cola_exec);
-
-            // Solo me interesan las que realmente estén ejecutándose
-            if (e->estado == EXEC && e->prioridad > peor_prio) {
-                peor_prio = e->prioridad;
-                peor      = e;
-            }
-
-            queue_push(tmp, e);
+        if (TIEMPO_AGING > 0) {
+            pthread_t th_aging;
+            pthread_create(&th_aging, NULL, hilo_aging_query, q);
+            pthread_detach(th_aging);
         }
-
-        // Restauro cola_exec
-        while (!queue_is_empty(tmp))
-            queue_push(cola_exec, queue_pop(tmp));
-        queue_destroy(tmp);
-
-        if (peor != NULL && q->prioridad < peor_prio) {
-            log_info(log_master,
-                     "## DESALOJO: Query %d (prio %d) desaloja a Query %d (prio %d)",
-                     q->id, q->prioridad, peor->id, peor->prioridad);
-
-            // Busco worker que tenga la Query 'peor'
-            pthread_mutex_lock(&mutex_lista_workers);
-            t_worker* w_des = NULL;
-            for (int i = 0; i < list_size(lista_workers); i++) {
-                t_worker* w = list_get(lista_workers, i);
-                if (!w->libre && w->id_query == peor->id) {
-                    w_des = w;
-                    break;
-                }
-            }
-            pthread_mutex_unlock(&mutex_lista_workers);
-
-            if (w_des != NULL) {
-                // Envío orden de desalojo al Worker
-                t_buffer* b = crear_buffer();
-                cargar_int_al_buff(b, peor->id);  // ID de la Query a desalojar
-                t_paquete* p =
-                    crear_super_paquete(WORKER_DESALOJAR_QUERY, b);
-                enviar_paquete(p, w_des->socket_worker);
-                eliminar_paquete(p);
-            }
-        }
-
-        pthread_mutex_unlock(&mutex_cola_exec);
+        evaluar_desalojo_si_corresponde(q);
     }
 
-    // Despierto al planificador y refresco el hilo de aging
+    // Despierto al planificador
     sem_post(&sem_query_ready);
-    pthread_cond_signal(&cond_aging);
+    // pthread_cond_signal(&cond_aging); // ⬅️ CAMBIO: Se elimina la señal al hilo global de aging
 }
 
 static t_worker* pop_worker_libre(void){
@@ -243,56 +192,46 @@ static t_worker* pop_worker_libre(void){
 }
 
 /*──────────────────────────────────────────
- *          AGING
+ * AGING
  *──────────────────────────────────────────*/
-static void aging_ready(void) {
+static void* hilo_aging_query(void* arg) { // ⬅️ CAMBIO: Se renombra de 'aging_ready' y se cambia la firma a 'void*'
 
-    struct timespec ts;
+    t_query* q = (t_query*) arg;
 
-    while (!finalizar_master) {
+    while (!finalizar_master && TIEMPO_AGING > 0) {
 
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec  += (TIEMPO_AGING / 1000);
-        ts.tv_nsec += (TIEMPO_AGING % 1000) * 1000000;
-
-        pthread_mutex_lock(&mutex_aging);
-
-        // Espera con timeout
-        int rc = pthread_cond_timedwait(&cond_aging, &mutex_aging, &ts);
-
-        pthread_mutex_unlock(&mutex_aging);
+        /* Dormir TIEMPO_AGING ms (sin espera activa) */
+        struct timespec ts;
+        ts.tv_sec  = TIEMPO_AGING / 1000;
+        ts.tv_nsec = (TIEMPO_AGING % 1000) * 1000000;
+        nanosleep(&ts, NULL); // Nota: `nanosleep` requiere <time.h> si no está ya incluido.
 
         if (finalizar_master) break;
-        if (rc == 0) continue;   // despertó por señal externa
 
-        // Timeout → hacer aging
+        /* Verificar que la query siga en READY */
         pthread_mutex_lock(&mutex_cola_ready);
-
-        int n = queue_size(cola_ready);
-        t_queue* aux = queue_create();
-
-        for (int i = 0; i < n; i++) {
-            t_query* q = queue_pop(cola_ready);
-
-            if (q->estado == READY && q->prioridad > 0) {
-                int old = q->prioridad;
-                q->prioridad--;
-                log_info(log_master,
-                    "## %d Cambio de prioridad: %d - %d",
-                    q->id, old, q->prioridad);
-            }
-
-            queue_push(aux, q);
+        if (q->estado != READY) {
+            pthread_mutex_unlock(&mutex_cola_ready);
+            break;  // salió de READY → se termina el hilo de aging de esta query
         }
 
-        while (!queue_is_empty(aux))
-            queue_push(cola_ready, queue_pop(aux));
-
-        queue_destroy(aux);
-
+        if (q->prioridad > 0) {
+            int anterior = q->prioridad;
+            q->prioridad--;
+            /* Log obligatorio: cambio de prioridad */
+            log_info(log_master,
+                     "## %d Cambio de prioridad: %d - %d",
+                     q->id, anterior, q->prioridad);
+        }
         pthread_mutex_unlock(&mutex_cola_ready);
+
+        /* Cada cambio de prioridad puede provocar un desalojo */
+        if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0) {
+            evaluar_desalojo_si_corresponde(q);
+        }
     }
 
+    return NULL;
 }
 
 
@@ -437,11 +376,10 @@ static void evaluar_desalojo_si_corresponde(t_query* q_nueva) {
     t_worker* w = buscar_worker_por_query_id(peor->id);
     if (!w)
         return;
-
+    
     log_info(log_master,
-             "## PRIORIDADES: Se debe desalojar la Query %d (prio %d) "
-             "porque llegó la Query %d (prio %d)",
-             peor->id, peor->prioridad, q_nueva->id, q_nueva->prioridad);
+             "## Se desaloja la Query %d (%d) del Worker %d - Motivo: PRIORIDAD",
+             peor->id, peor->prioridad, w->id);
 
     t_buffer* b = crear_buffer();
     cargar_int_al_buff(b, peor->id); // Worker sabe qué Query desalojar
@@ -450,9 +388,9 @@ static void evaluar_desalojo_si_corresponde(t_query* q_nueva) {
     enviar_paquete(p, w->socket_worker);
     eliminar_paquete(p);
 
-    log_info(log_master,
-             "## Se solicita desalojo de la Query %d al Worker %d",
-             peor->id, w->id);
+    // log_info(log_master,
+    //          "## Se solicita desalojo de la Query %d al Worker %d",
+    //          peor->id, w->id); 
 }
 
 /* ────────────────────────────────
@@ -595,7 +533,7 @@ static void comunicacion_con_worker(int* socket_w){
                 
                 sem_post(&sem_worker_disponible);
                 
-                log_info(log_master, "## Worker %d liberado y listo para nueva query", w->id);
+                // log_info(log_master, "## Worker %d liberado y listo para nueva query", w->id);
             }
         } break;
 
@@ -672,7 +610,6 @@ static void comunicacion_con_worker(int* socket_w){
                          path,prio,q->id,cant);
                 push_ready(q);
 
-                evaluar_desalojo_si_corresponde(q);
                 t_buffer* br = crear_buffer();
                 cargar_string_al_buff(br,"QUERY_RECIBIDA");
                 t_paquete* p = crear_super_paquete(HANDSHAKE_MASTER_QUERY_CONTROL,br);
@@ -770,11 +707,11 @@ int main(int argc,char* argv[]){
     pthread_create(&th_conex,NULL,(void*)manejar_conexiones_entrantes,NULL);
     pthread_detach(th_conex);
     pthread_create(&th_plan,NULL,(void*)planificador_corto_plazo,NULL);
-    if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0 && TIEMPO_AGING > 0) {
-        pthread_t hilo_aging;
-        pthread_create(&hilo_aging, NULL, (void*)aging_ready, NULL);
-        pthread_detach(hilo_aging);
-    }
+    // if (strcmp(ALGORITMO_PLANIFICACION, "PRIORIDADES") == 0 && TIEMPO_AGING > 0) { // ⬅️ CAMBIO: Se elimina el hilo de aging global
+    //     pthread_t hilo_aging;
+    //     pthread_create(&hilo_aging, NULL, (void*)aging_ready, NULL);
+    //     pthread_detach(hilo_aging);
+    // }
     pthread_join(th_plan,NULL);
     return 0;
 }
