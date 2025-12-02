@@ -22,6 +22,11 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
         t_page* p = list_get(page_table->pages, i);
         if(p->page_number == page_number && p->present) {
             page = p;
+            // Actualizar bit de uso para CLOCK-M en caso de hit
+            if(strcmp(ALGORITMO_REEMPLAZO, "CLOCK-M") == 0) {
+                page->clock_bit = 1;
+            }
+            page->last_access = time(NULL); // También para LRU
             break;
         }
     }
@@ -63,7 +68,30 @@ t_page* obtener_pagina(char* file_name, char* tag, int page_number) {
                     free(key_victima);
                     
                     // Remover de physical pages (esto estaba bien)
+                    // IMPORTANTE: Necesitamos encontrar el índice de la victima para ajustar clock_pointer
+                    int indice_victima = -1;
+                    for(int idx = 0; idx < list_size(internal_memory->physical_pages); idx++) {
+                        if(list_get(internal_memory->physical_pages, idx) == victima) {
+                            indice_victima = idx;
+                            break;
+                        }
+                    }
+                    
                     bool removed_from_physical = list_remove_element(internal_memory->physical_pages, victima);
+                    
+                    // Ajustar clock_pointer si se removio un elemento antes o en la posicion actual
+                    if(strcmp(ALGORITMO_REEMPLAZO, "CLOCK-M") == 0 && indice_victima >= 0) {
+                        if(indice_victima < internal_memory->clock_pointer) {
+                            // Si removimos un elemento antes del puntero, decrementar
+                            internal_memory->clock_pointer--;
+                        } else if(indice_victima == internal_memory->clock_pointer) {
+                            // Si removimos el elemento actual, el puntero ya apunta al siguiente
+                            // No hacer nada, pero asegurar que no este fuera de rango
+                            if(internal_memory->clock_pointer >= list_size(internal_memory->physical_pages)) {
+                                internal_memory->clock_pointer = 0;
+                            }
+                        }
+                    }
                     
                     // Liberar el marco en la frame_table ANTES de liberar la victima
                     liberar_marco(frame_reusado);
@@ -155,6 +183,10 @@ t_page* seleccionar_victima() {
 
 void algoritmo_lru_actualizar(t_page* page) {
     page->last_access = time(NULL);
+    // Para CLOCK-M, tambien setear el bit de uso
+    if(strcmp(ALGORITMO_REEMPLAZO, "CLOCK-M") == 0) {
+        page->clock_bit = 1;
+    }
 }
 
 t_page* algoritmo_lru_seleccionar_victima() {

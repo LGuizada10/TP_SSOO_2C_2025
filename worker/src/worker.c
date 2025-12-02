@@ -237,7 +237,7 @@ void manejar_comunicacion_master(){
 void procesar_query(int query_id, char* query_path) {
     // BLOQUEAR: Solo una query a la vez en este Worker
     pthread_mutex_lock(&mutex_query_execution);
-    log_info(log_worker, "## Query %d: Adquirió el lock de ejecución", query_id);
+    //log_info(log_worker, "## Query %d: Adquirió el lock de ejecución", query_id);
     
     current_query_id = query_id; // Establecer ID actual para logs
     
@@ -351,7 +351,7 @@ void procesar_query(int query_id, char* query_path) {
     
     // DESBLOQUEAR: Permitir que otra query se ejecute en este Worker
     pthread_mutex_unlock(&mutex_query_execution);
-    log_info(log_worker, "## Query %d: Liberó el lock de ejecución", query_id);
+    //log_info(log_worker, "## Query %d: Liberó el lock de ejecución", query_id);
 }
 
 t_instruction* parsear_instruccion(char* linea) {
@@ -665,6 +665,19 @@ bool ejecutar_delete(char* file_name, char* tag) {
                     t_page* p = list_get(internal_memory->physical_pages, j);
                     if(p == page) {
                         list_remove(internal_memory->physical_pages, j);
+                        
+                        // Ajustar clock_pointer si se removio un elemento antes o en la posicion actual
+                        if(strcmp(ALGORITMO_REEMPLAZO, "CLOCK-M") == 0) {
+                            if(j < internal_memory->clock_pointer) {
+                                internal_memory->clock_pointer--;
+                            } else if(j == internal_memory->clock_pointer) {
+                                // El puntero ya apunta al siguiente elemento
+                                if(internal_memory->clock_pointer >= list_size(internal_memory->physical_pages)) {
+                                    internal_memory->clock_pointer = 0;
+                                }
+                            }
+                        }
+                        
                         break;
                     }
                 }
