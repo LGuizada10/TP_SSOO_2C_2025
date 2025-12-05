@@ -1350,15 +1350,22 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
             }
         }
         
-        // Convertir array de bloques deduplicados a string y actualizar config
         char* string_bloques = string_new();
         string_append(&string_bloques, "[");
+        
         for(int i = 0; i < cantidad_bloques; i++){
-            string_append(&string_bloques, bloques_deduplicados[i]);
+            int valor = atoi(bloques_deduplicados[i]);   // <-- QUITA CEROS
+            char* valor_str = string_itoa(valor);
+        
+            string_append(&string_bloques, valor_str);
+        
             if(i < cantidad_bloques - 1){
                 string_append(&string_bloques, ",");
             }
+        
+            free(valor_str);
         }
+        
         string_append(&string_bloques, "]");
         
         config_set_value(metadata_commit, "BLOQUES", string_bloques);
