@@ -1229,6 +1229,8 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
     char* ruta_commit_meta = construir_ruta(ruta_commit, "metadata.config");
     t_config* metadata_commit = config_create(ruta_commit_meta);
     char* estado_commit = config_get_string_value(metadata_commit, "ESTADO");
+    int bloque_fisico_int;
+    int bloque_fisico_desdup_int;
     if(strcmp(estado_commit, "COMMITED") == 0){
 
         config_save(metadata_commit);
@@ -1262,11 +1264,10 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
         for(int i = 0; i <= cantidad_bloques; i++){
             bloques_deduplicados[i] = NULL;
         }
-        
         // Procesar cada bloque logico
         for(int bloque_logico = 0; bloque_logico < cantidad_bloques; bloque_logico++){
             char* numero_bloque_fisico = list_get(lista_bloques_commit, bloque_logico);
-            
+            bloque_fisico_int = atoi(numero_bloque_fisico);
             // Formatear numero de bloque fisico con padding
             char bloque_fisico_key[10];
             snprintf(bloque_fisico_key, sizeof(bloque_fisico_key), "block%04d", atoi(numero_bloque_fisico));
@@ -1292,6 +1293,7 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                         if(strcmp(hash_actual, other_hash) == 0){
                             duplicado_encontrado = true;
                             bloque_fisico_existente_key = strdup(other_key); 
+                            bloque_fisico_desdup_int = bloque_fisico_int;
                             break; 
                         }
                     }
@@ -1313,7 +1315,8 @@ bool commitear_tag(char* src_file, char* src_tag,int query_identificador){
                     
                     if (stat(ruta_bloque_fisico_check_ref, &st_bfcr) == 0) {
                         if(st_bfcr.st_nlink == 1){
-                            cambiar_estado_bloque_a_libre(atoi(numero_bloque_fisico));
+                            log_info(log_storage, "marcando bloque %d como libre", bloque_fisico_desdup_int);
+                            cambiar_estado_bloque_a_libre(bloque_fisico_desdup_int);
                             log_info(log_storage, "Bloque %s liberado por deduplicación", bloque_fisico_key);
                         }
                     }
