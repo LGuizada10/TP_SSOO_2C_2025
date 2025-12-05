@@ -38,6 +38,7 @@ typedef struct {
     time_t last_access; // Para LRU
     int clock_bit; // Para CLOCK-M
     int frame_number; 
+    int modified_bit;
 } t_page;
 
 typedef struct {
