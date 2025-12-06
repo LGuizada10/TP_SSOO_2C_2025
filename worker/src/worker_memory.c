@@ -214,10 +214,37 @@ t_page* algoritmo_lru_seleccionar_victima() {
 }
 
 t_page* algoritmo_clock_seleccionar_victima() {
-    int intentos = 0;
     int total_pages = list_size(internal_memory->physical_pages);
+    if(total_pages == 0) {
+        return NULL;
+    }
     
-    while(intentos < total_pages * 2) { // Maximo 2 vueltas completas
+    t_page* victima = NULL;
+    int inicio_busqueda = internal_memory->clock_pointer;
+    
+    // PASO 1: Buscar página con (use=0, modified=0)
+    log_info(log_worker, "CLOCK-M Paso 1: Buscando página (use=0, modified=0)");
+    for(int i = 0; i < total_pages; i++) {
+        if(internal_memory->clock_pointer >= total_pages) {
+            internal_memory->clock_pointer = 0;
+        }
+        
+        t_page* page = list_get(internal_memory->physical_pages, internal_memory->clock_pointer);
+        
+        if(page->present && page->clock_bit == 0 && !page->modified) {
+            victima = page;
+            log_info(log_worker, "CLOCK-M: Encontrada víctima óptima (0,0) - File: %s:%s - Página: %d", 
+                     page->file_tag.file_name, page->file_tag.tag, page->page_number);
+            internal_memory->clock_pointer++;
+            return victima;
+        }
+        
+        internal_memory->clock_pointer++;
+    }
+    
+    // PASO 2: Buscar página con (use=0, modified=1), limpiando bits de uso
+    log_info(log_worker, "CLOCK-M Paso 2: Buscando página (use=0, modified=1) y limpiando bits de uso");
+    for(int i = 0; i < total_pages; i++) {
         if(internal_memory->clock_pointer >= total_pages) {
             internal_memory->clock_pointer = 0;
         }
@@ -225,25 +252,65 @@ t_page* algoritmo_clock_seleccionar_victima() {
         t_page* page = list_get(internal_memory->physical_pages, internal_memory->clock_pointer);
         
         if(page->present) {
-            if(page->clock_bit == 0) {
-                log_info(log_worker, "CLOCK-M: Seleccionada víctima página %d del file %s:%s", 
-                         page->page_number, page->file_tag.file_name, page->file_tag.tag);
+            if(page->clock_bit == 0 && page->modified) {
+                victima = page;
+                log_info(log_worker, "CLOCK-M: Encontrada víctima (0,1) - File: %s:%s - Página: %d (requiere escritura)", 
+                         page->file_tag.file_name, page->file_tag.tag, page->page_number);
                 internal_memory->clock_pointer++;
-                return page;
-            } else {
-                page->clock_bit = 0; // Segunda oportunidad
+                return victima;
+            } else if(page->clock_bit == 1) {
+                page->clock_bit = 0; // Dar segunda oportunidad
             }
         }
         
         internal_memory->clock_pointer++;
-        intentos++;
     }
     
-    // Si no encuentra ninguna, selecciona la primera disponible
+    // PASO 3: Repetir Paso 1 - Buscar página con (use=0, modified=0)
+    log_info(log_worker, "CLOCK-M Paso 3: Segunda búsqueda de página (use=0, modified=0)");
+    for(int i = 0; i < total_pages; i++) {
+        if(internal_memory->clock_pointer >= total_pages) {
+            internal_memory->clock_pointer = 0;
+        }
+        
+        t_page* page = list_get(internal_memory->physical_pages, internal_memory->clock_pointer);
+        
+        if(page->present && page->clock_bit == 0 && !page->modified) {
+            victima = page;
+            log_info(log_worker, "CLOCK-M: Encontrada víctima (0,0) en paso 3 - File: %s:%s - Página: %d", 
+                     page->file_tag.file_name, page->file_tag.tag, page->page_number);
+            internal_memory->clock_pointer++;
+            return victima;
+        }
+        
+        internal_memory->clock_pointer++;
+    }
+    
+    // PASO 4: Repetir Paso 2 - Buscar página con (use=0, modified=1)
+    log_info(log_worker, "CLOCK-M Paso 4: Segunda búsqueda de página (use=0, modified=1)");
+    for(int i = 0; i < total_pages; i++) {
+        if(internal_memory->clock_pointer >= total_pages) {
+            internal_memory->clock_pointer = 0;
+        }
+        
+        t_page* page = list_get(internal_memory->physical_pages, internal_memory->clock_pointer);
+        
+        if(page->present && page->clock_bit == 0 && page->modified) {
+            victima = page;
+            log_info(log_worker, "CLOCK-M: Encontrada víctima (0,1) en paso 4 - File: %s:%s - Página: %d", 
+                     page->file_tag.file_name, page->file_tag.tag, page->page_number);
+            internal_memory->clock_pointer++;
+            return victima;
+        }
+        
+        internal_memory->clock_pointer++;
+    }
+    
+    // Si después de 4 pasos no encuentra víctima, tomar la primera disponible
+    log_warning(log_worker, "CLOCK-M: No se encontró víctima en 4 pasos, seleccionando primera página disponible");
     for(int i = 0; i < total_pages; i++) {
         t_page* page = list_get(internal_memory->physical_pages, i);
         if(page->present) {
-            log_warning(log_worker, "CLOCK-M: Forzando selección de víctima página %d", page->page_number);
             return page;
         }
     }
