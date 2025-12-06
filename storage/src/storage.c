@@ -154,7 +154,7 @@ void se_conecta_un_worker_al_storage(int* socket_del_worker){
             lectura(query_id_lectura, nombre_file_lectura, tag_lectura, numero_bloque_logico_lectura, socket_del_worker);
             free(nombre_file_lectura);
             free(tag_lectura);
-
+            free(buffer_lectura);
             break;
         case ELIMINAR_TAG:
 
@@ -195,11 +195,13 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     char* ruta_lectura = construir_ruta(path_files_dir, nombre_file_lectura);
     if(stat(ruta_lectura, &st) == -1){
         enviar_respuesta_a_worker("File inexistente", socket_del_worker, LECTURA_BLOQUE);
+        free(ruta_lectura);
         return;
     }
     ruta_lectura = construir_ruta(ruta_lectura, tag_lectura);
     if(stat(ruta_lectura, &st) == -1){
         enviar_respuesta_a_worker("Tag inexistente", socket_del_worker, LECTURA_BLOQUE);
+        free(ruta_lectura);
         return;
     }
     char* ruta_meta_lectura = string_duplicate(ruta_lectura);
@@ -241,6 +243,12 @@ void lectura(int query_id_lectura, char* nombre_file_lectura, char* tag_lectura,
     fclose(archivo_bloque_logico_lectura);
     enviar_respuesta_a_worker(data_leida, socket_del_worker, LECTURA_BLOQUE);
     free(data_leida);
+    free(ruta_lectura);
+    free(ruta_meta_lectura);
+    free(ruta_bloque_logico_especifico_lectura);
+    string_array_destroy(bloques_asignados_lectura);
+    list_destroy_and_destroy_elements(lista_bloques_lectura, free);
+    config_destroy(config_meta_lectura);
 }
 
 // Función para eliminar un Tag específico dentro de un archivo
